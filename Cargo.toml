@@ -1,0 +1,29 @@
+[package]
+name = "wrpl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Reference parser for the WRPL replay format specification"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bruno-kunert/wrpl"
+readme = "README.md"
+keywords = ["war-thunder", "replay", "wrpl", "parser"]
+categories = ["parser-implementations"]
+exclude = [".github/"]
+publish = false
+
+[dependencies]
+# zlib packet streams; pure-Rust miniz_oxide backend.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Zstandard packet streams; 0.9.1 bounds each block's output.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# Verify optional zstd frame content checksums without hashing unchecked frames.
+twox-hash = { version = "2.1", default-features = false, features = ["xxhash64"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[example]]
+name = "match_summary"
+# Run the example's synthetic rendering tests with `cargo test`.
+test = true

@@ -1,0 +1,49 @@
+# Reference implementation
+
+The Rust library and `wrpl` CLI implement the [format specification](format/README.md). The specification is normative for wire data. This page describes how the implementation is organized and which guarantees it makes.
+
+## Layers
+
+| Layer | API |
+|---|---|
+| Header and section boundaries | `Replay`, `Header`, `Layout` |
+| Settings and results sections | `Replay::settings_blk`, `Replay::results_blk`, `blk` |
+| Packet stream decompression and framing | `Replay::packets`, `PacketReader`, `Packet` |
+| Payload bit access | `bits` |
+| Payload decoding | Format-aware APIs in `aircraft`, `mpi`, `ecs` and their supporting modules |
+| Multipart traversal and seek snapshots | `recording::Recording`, `recording::RecordingStream` |
+| Format support | `version::support`, `Header::support` |
+
+## Untrusted input
+
+Recordings are treated as untrusted input:
+
+- Every read is bounds-checked. Malformed data produces an error, never an invented value.
+- Inputs that drive allocation, such as section sizes and list counts, are checked against `Limits`.
+- The crate forbids unsafe code.
+
+`PacketReader` reuses one buffer, so a packet's payload is borrowed only until the reader advances. Section offsets refer to file positions. Packet offsets refer to the decompressed stream, not to the file.
+
+## Format-aware decoding
+
+Payload layouts differ between format versions. Read the format from the header with `Header::version` and pass it to the `*_for_format` entry points. Versionless entry points decode format `0x18C2D`. For formats without a verified layout, the format-aware decoders leave payloads raw.
+
+Some payloads need context from earlier in the recording. ECS entity messages need the current part's message class map, ECS construction and replication blocks need the template registry populated by the recording's creation packets, and delta packets need an earlier state as their base. This decoder context is kept separate from application state and from recording traversal. Unknown fields, unsupported variants and unresolved references remain available as wire data wherever their extent is established.
+
+## Multipart recordings
+
+`recording::Recording` validates part identity and ordering. It does not infer context across a missing or ambiguous part. Ordinary playback and seek snapshots are traversed separately, and a snapshot is not assumed to carry sufficient decoder or game state.
+
+## CLI coverage accounting
+
+`wrpl coverage` keeps grouping and decoder state local to the files supplied. Its report divides logical payload bits into these categories:
+
+| Category | Meaning |
+|---|---|
+| Decoded | Consumed by a decoder with an established layout |
+| Padding | Alignment or fill bits defined by the layout |
+| Opaque | Bits with a known extent but no decoded structure |
+| Unsupported | Structures the implementation recognizes but does not decode |
+| Malformed | Data that failed validation |
+
+These are accounting categories. A decoded field can still have unknown semantics.

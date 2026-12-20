@@ -1,0 +1,55 @@
+name: Release binaries
+
+on:
+  push:
+    tags: [v0.1.0]
+
+permissions: {}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Require successful CI for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -f event=push -F per_page=1 \
+            --jq '.workflow_runs[0].conclusion // ""')
+          if [[ "$conclusion" != success ]]; then
+            echo 'CI must pass on main for the tagged commit before building release binaries.' >&2
+            exit 1
+          fi
+
+  build:
+    needs: ci
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            python: python3
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            python: python
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - name: Build, smoke-test and package the CLI
+        run: ${{ matrix.python }} .github/scripts/package-release.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wrpl-${{ github.ref_name }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/wrpl-release/
+          if-no-files-found: error
+          compression-level: 0
