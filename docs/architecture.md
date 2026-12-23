@@ -33,7 +33,7 @@ Some payloads need context from earlier in the recording. ECS entity messages ne
 
 ## Multipart recordings
 
-`recording::Recording` validates part identity and ordering. It does not infer context across a missing or ambiguous part. Ordinary playback and seek snapshots are traversed separately, and a snapshot is not assumed to carry sufficient decoder or game state. A continuation link that points to a seek snapshot ends the ordinary stream with `StreamOutcome::SeekSnapshotContinuation`. A snapshot can still be read with `stream_from` or `stream_part`.
+`recording::Recording` validates part identity and ordering. It does not infer context across a missing or ambiguous part. Ordinary playback and seek snapshots are traversed separately, and a snapshot is not assumed to carry sufficient decoder or game state. A continuation link that points to a seek snapshot ends the ordinary stream with `StreamOutcome::SeekSnapshotContinuation`. `StreamOutcome` is non-exhaustive, so matches need a wildcard arm. A snapshot can still be read with `stream_from` or `stream_part`.
 
 `Recording::last_results` reads the results of the last traversed part that has them and reports whether that part is the last one traversed. Results written in an earlier part are an earlier snapshot.
 

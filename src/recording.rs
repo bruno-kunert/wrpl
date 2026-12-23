@@ -784,8 +784,10 @@ pub enum BoundaryAnomaly {
     },
 }
 
-/// Reason why a [`RecordingStream`] stopped.
+/// Reason why a [`RecordingStream`] stopped. New outcomes can be added in
+/// minor releases, so a `match` needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StreamOutcome {
     /// Reached a terminal [`PacketType::EndMarker`] on the followed chain.
     Completed,
