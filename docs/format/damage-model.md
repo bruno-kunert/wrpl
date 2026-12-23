@@ -133,11 +133,15 @@ the condition for emitting the optional block are not established.
 **Ordinary-part quantization (C).** The writer uses the compact default only
 for an HP word of `0xFFFF` and a zero part-state byte. Explicit grade =
 `max(hp != 0, hp >> 12)`. The reader reconstructs HP as `grade << 12`. Explicit
-grade 15 therefore decodes to `0xF000`, **not** to the implicit full value. The
-state code carries the low two bits of the part-state byte, not the detailed
-snapshot's enabled bit. See [damage](damage.md#snapshots-and-transitions) for
-state names and aliases. The compact receiver checks only the high nibble of
-`unit_version` before applying ordinary-part state.
+grade 15 therefore decodes to `0xF000`, **not** to the implicit full value. A
+grade stands for an HP range: grade 0 for zero, grade 1 for `1..=0x1FFF` and
+grade `g` for `g << 12 ..= g << 12 | 0xFFF`. Exactly full HP and grade 15
+overlap, so a change between them is not an established HP change. HitContext
+`0xF15F` post-hit grades use the same writer rule. The state code carries the
+low two bits of the part-state byte, not the detailed snapshot's enabled bit.
+See [damage](damage.md#snapshots-and-transitions) for state names and aliases.
+The compact receiver checks only the high nibble of `unit_version` before
+applying ordinary-part state.
 
 ## Notifying compact health (`0xF156`)
 

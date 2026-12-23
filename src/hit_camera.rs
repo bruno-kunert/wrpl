@@ -89,6 +89,11 @@ impl<'a> HitDataStream<'a> {
 }
 
 impl<'a> HitCamera<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn offender_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.offender_unit.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Parses the outer field table and field-3 bit-stream framing.
     ///
     /// Does not parse the inner [`HitData`] stream. Call [`Self::data`] to decode

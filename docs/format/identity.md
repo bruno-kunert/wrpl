@@ -16,6 +16,23 @@ Scope: format `0x18C2D`, with static evidence from Linux client 2.61.0.42 and ob
 
 For fields known to use tagged unit references, first check `raw == 0xFFFF` for no unit. The selector is `raw >> 11` and the index `raw & 0x7FF`. Selectors 0–2 address the main table and 9–10 the alternate tables. The latter are supported statically but unobserved here. Index `0x7FF` and other selectors are not supported tagged references. Preserve the raw word when a reference cannot be interpreted. Do not apply this split to arbitrary u16 fields.
 
+These body fields use the tagged encoding. Supported statically: the native readers pass them to the tagged-reference resolver.
+
+| Message | Fields |
+|---|---|
+| Kill `0xF058` | 3 victim, 4 offender |
+| Severe/Critical Damage `0xF157`/`0xF056` | 1 victim, 4 offender |
+| HitContext `0xF15F` | 1 offender, 3 spawner |
+| Hit camera `0xF0C2` | 1 offender |
+| Hit effect `0xF0E9` | offender unit |
+| Offender records in `0xF133`, `0xF117`, `0xF13C`, `0xF015`, `0xF14B` and in ship breach and fire events | offender unit |
+| Unit detected `0xF037` | 1 observer, 2 detected |
+| Winch detach `0xF0C7` | 1 unit |
+| Selected target `0xF172` | 1 target |
+| Unit hit notice `0xF159` | 1 other unit |
+| Run trigger action `0xF028` | field 3 words |
+| Player variable `killer` | unit |
+
 Replica identifiers are class-specific. The [replica layouts](mpi.md) distinguish zone ID and subclass, mission-area ID and category-22 index, and the low byte of the category-8 objective index from the full 11-bit index. Equal low bytes need not identify the same objective. An empty singleton record does not define an identifier. A category alone does not imply an ID field in `RespawnBase` or `MissionDrawing`.
 
 ### Event references and unresolved relationships

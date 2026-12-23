@@ -119,6 +119,16 @@ pub struct UnitDetected<'a> {
 }
 
 impl<'a> UnitDetected<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn observer_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.observer.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
+    /// Field 2 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn detected_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.detected.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Decodes the field table.
     pub fn decode(table: &FieldTable<'a>) -> Result<Self> {
         let mut m = Self::default();
@@ -718,6 +728,11 @@ pub struct UnitWinchDetach<'a> {
 }
 
 impl<'a> UnitWinchDetach<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn unit_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.unit_raw.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Decodes the field table.
     pub fn decode(table: &FieldTable<'a>) -> Result<Self> {
         let mut m = Self::default();

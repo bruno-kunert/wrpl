@@ -5,9 +5,11 @@
 //! The body is a bit stream of per-unit records ([`GroundSync::units`]). A
 //! record carries its unit state inline, or as a byte payload that is either
 //! complete or a delta against an earlier payload of the same unit. Deltas
-//! need the earlier payloads: carry one [`History`] per match and sequence
-//! domain (keep `0xF073` and `0xF074` in separate [`History`] instances), feed
-//! it every record in replay order, then decode the returned bytes with
+//! need the earlier payloads. [`Resolver`] keeps one [`History`] per sequence
+//! domain ([`Stream`]) and yields each record with its typed [`Resolution`].
+//! The lower level remains available: carry one [`History`] per match and
+//! sequence domain (keep `0xF073` and `0xF074` in separate instances), feed it
+//! every record in replay order, then decode the returned bytes with
 //! [`UnitRecord::read_state`] or [`UnitState::read`].
 //!
 
@@ -530,8 +532,8 @@ pub struct Pose {
     pub orientation: [f32; 4],
 }
 
-/// Optional block of the `flag_g` layout: a signed tick and two successive poses that the client
-/// interpolates.
+/// Optional block of the `flag_g` layout: a signed tick and two transforms for that tick, in wire
+/// order. Their physical roles are not established.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoseBlock {
     pub tick: i32,
@@ -1170,6 +1172,202 @@ impl History {
         let slot = &mut ring.slots[idx];
         *slot = (Some(seq), decoded.into());
         Ok(Some(&slot.1))
+    }
+}
+
+/// The two ground-sync sequence domains. Each keeps its own delta history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stream {
+    /// `0xF074` ([`crate::mpi::id::GROUND_SYNC`]), resolved with [`History::apply`].
+    F074,
+    /// `0xF073` ([`crate::mpi::id::CLIENT_GROUND_SYNC`]), resolved with
+    /// [`History::apply_with_full_reset`].
+    F073,
+}
+
+/// Resolves ground-sync records into unit states.
+///
+/// Owns one [`History`] per [`Stream`], each with its own
+/// [`Limits::max_ground_history`] budget, and applies that stream's sequence
+/// rules. Feed it every message of both streams in replay order. Start a new
+/// resolver for an independently decoded part.
+///
+/// ```no_run
+/// use wrpl::ground_sync::{GroundSync, Resolver, Stream};
+/// # fn body() -> &'static [u8] { &[] }
+/// let mut resolver = Resolver::new(&wrpl::Limits::default());
+/// let sync = GroundSync::parse(body())?;
+/// let mut records = resolver.records(Stream::F074, &sync);
+/// while let Some(resolved) = records.next_record() {
+///     let resolved = resolved?;
+///     if let Some(state) = resolved.resolution.state() {
+///         println!("unit {}: version {}", resolved.record.id, state.unit_version);
+///     }
+/// }
+/// records.finish()?;
+/// # Ok::<(), wrpl::Error>(())
+/// ```
+#[derive(Debug)]
+pub struct Resolver {
+    f074: History,
+    f073: History,
+}
+
+impl Resolver {
+    pub fn new(limits: &Limits) -> Self {
+        Resolver {
+            f074: History::new(limits),
+            f073: History::new(limits),
+        }
+    }
+
+    /// Drops the bases of wire index `id` in `stream`. Call this only at an
+    /// independently known wire reset. An ECS entity or generation change is
+    /// not such a reset.
+    pub fn forget(&mut self, stream: Stream, id: u16) {
+        self.history_mut(stream).forget(id);
+    }
+
+    fn history_mut(&mut self, stream: Stream) -> &mut History {
+        match stream {
+            Stream::F074 => &mut self.f074,
+            Stream::F073 => &mut self.f073,
+        }
+    }
+
+    /// Resolves the records of one `stream` message in wire order. Every
+    /// record passes through the history, including records the caller skips.
+    pub fn records<'r, 'a>(
+        &'r mut self,
+        stream: Stream,
+        sync: &GroundSync<'a>,
+    ) -> ResolvedRecords<'r, 'a> {
+        ResolvedRecords {
+            reset_on_full: stream == Stream::F073,
+            history: self.history_mut(stream),
+            records: sync.units(),
+            current: None,
+            limit_error: None,
+        }
+    }
+}
+
+/// Records of one message with their resolved states; see
+/// [`Resolver::records`]. A record framing error or a history budget error
+/// ends the iteration. [`Self::finish`] resolves the remaining records and
+/// validates the end of the stream.
+#[derive(Debug)]
+pub struct ResolvedRecords<'r, 'a> {
+    history: &'r mut History,
+    reset_on_full: bool,
+    records: Records<'a>,
+    current: Option<UnitRecord<'a>>,
+    limit_error: Option<(&'static str, u64, u64)>,
+}
+
+impl<'a> ResolvedRecords<'_, 'a> {
+    /// The next record and its resolution. Both borrow from this iterator
+    /// until the next call.
+    pub fn next_record(&mut self) -> Option<Result<Resolved<'_, 'a>>> {
+        if self.limit_error.is_some() {
+            return None;
+        }
+        let record: &UnitRecord<'a> = match self.records.next()? {
+            Ok(record) => self.current.insert(record),
+            Err(err) => return Some(Err(err)),
+        };
+        let applied = if self.reset_on_full {
+            self.history.apply_with_full_reset(record)
+        } else {
+            self.history.apply(record)
+        };
+        let resolution = match applied {
+            Ok(Some(bytes)) => match record.read_state(bytes) {
+                Ok(state) if matches!(record.payload, Payload::Delta { .. }) => {
+                    Resolution::Delta(state)
+                }
+                Ok(state) => Resolution::Complete(state),
+                Err(err) => Resolution::Malformed(err),
+            },
+            Ok(None) => match &record.payload {
+                Payload::Inline(state) => Resolution::Inline(state),
+                _ => Resolution::NoPayload,
+            },
+            Err(Error::GroundDeltaBaseMissing { sequence, .. }) => {
+                Resolution::MissingBase { sequence }
+            }
+            Err(err @ Error::LimitExceeded { what, size, limit }) => {
+                self.limit_error = Some((what, size, limit));
+                return Some(Err(err));
+            }
+            Err(err) => Resolution::Malformed(err),
+        };
+        Some(Ok(Resolved { record, resolution }))
+    }
+
+    /// Byte-rounding bits at the ends of the records read so far.
+    pub fn tail_padding_bits(&self) -> u64 {
+        self.records.tail_padding_bits()
+    }
+
+    /// Resolves the remaining records, so the history stays complete, and
+    /// validates the end of the declared bit stream. An earlier history budget
+    /// error is returned again.
+    pub fn finish(self) -> Result<()> {
+        self.finish_with_tail().map(drop)
+    }
+
+    /// Like [`Self::finish`], also returning the `0x18C37` trailer.
+    pub fn finish_with_tail(mut self) -> Result<Option<Trailer<'a>>> {
+        while let Some(resolved) = self.next_record() {
+            resolved?;
+        }
+        if let Some((what, size, limit)) = self.limit_error {
+            return Err(Error::LimitExceeded { what, size, limit });
+        }
+        self.records.finish_with_tail()
+    }
+}
+
+/// One record with its resolution.
+#[derive(Debug)]
+pub struct Resolved<'s, 'a> {
+    pub record: &'s UnitRecord<'a>,
+    pub resolution: Resolution<'s>,
+}
+
+/// What a record's payload resolved to. Only [`Self::Delta`] depends on an
+/// earlier record. A state is the recorded wire state, not evidence that the
+/// game applied it to a unit.
+#[derive(Debug)]
+pub enum Resolution<'s> {
+    /// Header flags D and E: the record carries no state.
+    NoPayload,
+    /// State read inline from the stream.
+    Inline(&'s UnitState<'s>),
+    /// State read from a complete payload. The payload can become a delta base,
+    /// subject to the stream's sequence window.
+    Complete(UnitState<'s>),
+    /// State read from a delta resolved against a stored base.
+    Delta(UnitState<'s>),
+    /// A delta with valid RLE whose base `sequence` is not stored for this wire
+    /// index. Its state is unknown and the history is unchanged.
+    MissingBase { sequence: u16 },
+    /// The payload or its state bytes do not decode: invalid RLE, a zero delta
+    /// distance, or a state that does not fit the record layout. Record framing
+    /// is intact, so later records still decode. A resolved payload is stored
+    /// like any other base even when its state does not decode.
+    Malformed(Error),
+}
+
+impl<'s> Resolution<'s> {
+    /// The resolved unit state, if any.
+    pub fn state(&self) -> Option<&UnitState<'s>> {
+        match self {
+            Self::Inline(state) => Some(state),
+            Self::Complete(state) | Self::Delta(state) => Some(state),
+            _ => None,
+        }
     }
 }
 
@@ -2042,5 +2240,391 @@ mod tests {
         let rec = g.units().next().unwrap().unwrap();
         let err = rec.guidance_locks().unwrap().finish().unwrap_err();
         assert!(matches!(err, Error::BadPayload { kind: 4, .. }));
+    }
+
+    /// A record of [`sync_body`].
+    enum Rec<'d> {
+        Empty,
+        Inline(u8),
+        Complete { seq: u16, version: u8 },
+        Delta { seq: u16, dist: u8, data: &'d [u8] },
+    }
+
+    /// State bytes of the minimal [`state`].
+    fn state_bytes(version: u8) -> Vec<u8> {
+        let mut w = W::default();
+        state(&mut w, version);
+        w.done()
+    }
+
+    /// Zero-run code of `delta`, one literal symbol per code.
+    fn rle(delta: &[u8]) -> Vec<u8> {
+        let codes: Vec<u8> = delta
+            .iter()
+            .flat_map(|b| (0..4).map(move |k| 2 | ((b >> (2 * k)) & 3) << 2))
+            .collect();
+        let mut out: Vec<u8> = codes
+            .chunks(2)
+            .map(|c| c[0] | c.get(1).map_or(0, |x| x << 4))
+            .collect();
+        out.push(if codes.len().is_multiple_of(2) {
+            0xDE
+        } else {
+            0x6F
+        });
+        out
+    }
+
+    /// XOR delta from the minimal state of `from` to that of `to`.
+    fn version_delta(from: u8, to: u8) -> Vec<u8> {
+        let mut d = state_bytes(to);
+        d[0] ^= from;
+        rle(&d)
+    }
+
+    /// One message whose consecutive wire indices from `first` carry `recs`.
+    fn sync_body(first: u16, recs: &[Rec<'_>]) -> Vec<u8> {
+        let mut w = W::default();
+        w.bytes(&first.to_le_bytes())
+            .bytes(&(first + recs.len() as u16).to_le_bytes())
+            .bytes(&2.0f32.to_le_bytes())
+            .bytes(&0u16.to_le_bytes());
+        for rec in recs {
+            w.bits(1, 1).bits(0, 2);
+            let payload = |w: &mut W, complete: bool, seq: u16, dist: u8, data: &[u8]| {
+                w.bits(1, 1)
+                    .bits(u32::from(complete), 1)
+                    .bits(u32::from(dist), 5)
+                    .bytes(&[seq as u8])
+                    .bits(u32::from(seq >> 8), 5)
+                    .bytes(&[data.len() as u8])
+                    .align()
+                    .bytes(data);
+            };
+            match rec {
+                Rec::Empty => {
+                    w.bits(0b11, 2);
+                    continue;
+                }
+                Rec::Inline(version) => {
+                    w.bits(0, 4).bytes(&[0]).bits(0, 1).align();
+                    state(&mut w, *version);
+                }
+                Rec::Complete { seq, version } => {
+                    w.bits(0, 4).bytes(&[0]);
+                    payload(&mut w, true, *seq, 0, &state_bytes(*version));
+                }
+                Rec::Delta { seq, dist, data } => {
+                    w.bits(0, 4).bytes(&[0]);
+                    payload(&mut w, false, *seq, *dist, data);
+                }
+            }
+            w.bits(0, 3).align();
+        }
+        let bits = w.0.len();
+        let mut out = vec![bits as u8 | 0x80, (bits >> 7) as u8];
+        out.extend(w.done());
+        out
+    }
+
+    /// `(wire index, resolution kind, version)` of every record.
+    fn resolve(
+        resolver: &mut Resolver,
+        stream: Stream,
+        body: &[u8],
+    ) -> Result<Vec<(u16, &'static str, Option<u8>)>> {
+        let sync = GroundSync::parse(body)?;
+        let mut records = resolver.records(stream, &sync);
+        let mut out = Vec::new();
+        while let Some(resolved) = records.next_record() {
+            let resolved = resolved?;
+            let kind = match &resolved.resolution {
+                Resolution::NoPayload => "none",
+                Resolution::Inline(_) => "inline",
+                Resolution::Complete(_) => "complete",
+                Resolution::Delta(_) => "delta",
+                Resolution::MissingBase { .. } => "missing",
+                Resolution::Malformed(_) => "malformed",
+            };
+            let version = resolved.resolution.state().map(|s| s.unit_version);
+            out.push((resolved.record.id, kind, version));
+        }
+        records.finish()?;
+        Ok(out)
+    }
+
+    #[test]
+    fn resolver_types_records_and_keeps_stream_histories_apart() {
+        let mut r = Resolver::new(&Limits::default());
+        let both = |version| sync_body(5, &[Rec::Complete { seq: 1, version }]);
+        assert_eq!(
+            resolve(&mut r, Stream::F074, &both(3)).unwrap(),
+            [(5, "complete", Some(3))]
+        );
+        // Same wire index and sequence in the other stream.
+        assert_eq!(
+            resolve(&mut r, Stream::F073, &both(7)).unwrap(),
+            [(5, "complete", Some(7))]
+        );
+        let f074 = version_delta(3, 4);
+        let f073 = version_delta(7, 9);
+        let body = |data| {
+            sync_body(
+                4,
+                &[
+                    Rec::Inline(2),
+                    Rec::Delta {
+                        seq: 2,
+                        dist: 1,
+                        data,
+                    },
+                    Rec::Empty,
+                ],
+            )
+        };
+        assert_eq!(
+            resolve(&mut r, Stream::F074, &body(&f074)).unwrap(),
+            [
+                (4, "inline", Some(2)),
+                (5, "delta", Some(4)),
+                (6, "none", None)
+            ]
+        );
+        assert_eq!(
+            resolve(&mut r, Stream::F073, &body(&f073)).unwrap(),
+            [
+                (4, "inline", Some(2)),
+                (5, "delta", Some(9)),
+                (6, "none", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn resolver_applies_the_full_reset_only_to_f073() {
+        let late = sync_body(
+            5,
+            &[Rec::Complete {
+                seq: 100,
+                version: 1,
+            }],
+        );
+        let behind = sync_body(
+            5,
+            &[Rec::Complete {
+                seq: 40,
+                version: 2,
+            }],
+        );
+        let delta = version_delta(2, 3);
+        let next = sync_body(
+            5,
+            &[Rec::Delta {
+                seq: 41,
+                dist: 1,
+                data: &delta,
+            }],
+        );
+        let mut r = Resolver::new(&Limits::default());
+        for stream in [Stream::F074, Stream::F073] {
+            resolve(&mut r, stream, &late).unwrap();
+            resolve(&mut r, stream, &behind).unwrap();
+        }
+        // F074 returns the late complete state without storing it.
+        assert_eq!(
+            resolve(&mut r, Stream::F074, &next).unwrap(),
+            [(5, "missing", None)]
+        );
+        assert_eq!(
+            resolve(&mut r, Stream::F073, &next).unwrap(),
+            [(5, "delta", Some(3))]
+        );
+    }
+
+    #[test]
+    fn resolver_reports_missing_bases_and_malformed_states_and_continues() {
+        let mut r = Resolver::new(&Limits::default());
+        resolve(
+            &mut r,
+            Stream::F074,
+            &sync_body(7, &[Rec::Complete { seq: 9, version: 5 }]),
+        )
+        .unwrap();
+        let good = version_delta(5, 6);
+        // One decoded byte: valid RLE, but too short for the state.
+        let short = [0b0000_0110, 0xDE];
+        let body = sync_body(
+            6,
+            &[
+                Rec::Delta {
+                    seq: 30,
+                    dist: 2,
+                    data: &good,
+                },
+                Rec::Delta {
+                    seq: 10,
+                    dist: 1,
+                    data: &short,
+                },
+                Rec::Complete { seq: 1, version: 8 },
+            ],
+        );
+        let sync = GroundSync::parse(&body).unwrap();
+        let mut records = r.records(Stream::F074, &sync);
+        let first = records.next_record().unwrap().unwrap();
+        assert!(matches!(
+            first.resolution,
+            Resolution::MissingBase { sequence: 28 }
+        ));
+        assert_eq!(first.record.id, 6);
+        let second = records.next_record().unwrap().unwrap();
+        assert!(matches!(second.resolution, Resolution::Malformed(_)));
+        let third = records.next_record().unwrap().unwrap();
+        assert_eq!(third.resolution.state().unwrap().unit_version, 8);
+        assert!(records.next_record().is_none());
+        records.finish().unwrap();
+        // The missing base left the history unchanged, and the base the
+        // malformed delta used still resolves later deltas.
+        assert_eq!(
+            resolve(
+                &mut r,
+                Stream::F074,
+                &sync_body(
+                    7,
+                    &[Rec::Delta {
+                        seq: 11,
+                        dist: 2,
+                        data: &good,
+                    }]
+                )
+            )
+            .unwrap(),
+            [(7, "delta", Some(6))]
+        );
+    }
+
+    #[test]
+    fn resolver_budget_error_ends_the_message_and_keeps_bases() {
+        // Room for one unit with two bases, not for a second unit.
+        let base = state_bytes(0).len() as u64;
+        let limits = Limits {
+            max_ground_history: (std::mem::size_of::<Ring>() as u64 + 2 * base) as u32,
+            ..Limits::default()
+        };
+        let mut r = Resolver::new(&limits);
+        let body = sync_body(
+            1,
+            &[
+                Rec::Complete { seq: 1, version: 1 },
+                Rec::Complete { seq: 1, version: 2 },
+                Rec::Inline(3),
+            ],
+        );
+        let sync = GroundSync::parse(&body).unwrap();
+        let mut records = r.records(Stream::F074, &sync);
+        assert!(records.next_record().unwrap().is_ok());
+        let Some(Err(Error::LimitExceeded {
+            what: "ground sync history",
+            size,
+            limit,
+        })) = records.next_record()
+        else {
+            panic!("expected fatal ground history limit");
+        };
+        assert!(records.next_record().is_none());
+        assert!(matches!(
+            records.finish(),
+            Err(Error::LimitExceeded {
+                what: "ground sync history",
+                size: reported_size,
+                limit: reported_limit,
+            }) if (reported_size, reported_limit) == (size, limit)
+        ));
+        // Each stream has its own budget, and the first base survived.
+        resolve(
+            &mut r,
+            Stream::F073,
+            &sync_body(2, &[Rec::Complete { seq: 1, version: 2 }]),
+        )
+        .unwrap();
+        let delta = version_delta(1, 4);
+        assert_eq!(
+            resolve(
+                &mut r,
+                Stream::F074,
+                &sync_body(
+                    1,
+                    &[Rec::Delta {
+                        seq: 2,
+                        dist: 1,
+                        data: &delta,
+                    }]
+                )
+            )
+            .unwrap(),
+            [(1, "delta", Some(4))]
+        );
+    }
+
+    #[test]
+    fn resolver_finish_resolves_unread_records() {
+        let mut r = Resolver::new(&Limits::default());
+        let body = sync_body(1, &[Rec::Inline(1), Rec::Complete { seq: 3, version: 5 }]);
+        let sync = GroundSync::parse(&body).unwrap();
+        let mut records = r.records(Stream::F074, &sync);
+        assert!(records.next_record().unwrap().is_ok());
+        records.finish().unwrap();
+        let delta = version_delta(5, 6);
+        assert_eq!(
+            resolve(
+                &mut r,
+                Stream::F074,
+                &sync_body(
+                    2,
+                    &[Rec::Delta {
+                        seq: 4,
+                        dist: 1,
+                        data: &delta,
+                    }]
+                )
+            )
+            .unwrap(),
+            [(2, "delta", Some(6))]
+        );
+    }
+
+    #[test]
+    fn resolver_finish_returns_the_18c37_trailer() {
+        let mut w = W::default();
+        w.bytes(&[0; 10]).bits(0x7f, 8); // no units, clear flag, nonzero rounding bits
+        let bits = w.0.len();
+        let mut body = vec![bits as u8];
+        body.extend(w.done());
+        let sync = GroundSync::parse_for_format(&body, FORMAT_18C37).unwrap();
+        let mut r = Resolver::new(&Limits::default());
+        assert_eq!(
+            r.records(Stream::F074, &sync).finish_with_tail().unwrap(),
+            Some(Trailer {
+                list: None,
+                padding_bits: 7
+            }),
+        );
+    }
+
+    #[test]
+    fn resolver_finish_reports_record_framing_errors() {
+        let mut body = sync_body(1, &[Rec::Complete { seq: 1, version: 1 }]);
+        // Shorten the declared stream so the payload no longer fits.
+        let bits = usize::from(body[0] & 0x7f) | usize::from(body[1]) << 7;
+        let short = bits - 16;
+        body[0] = short as u8 | 0x80;
+        body[1] = (short >> 7) as u8;
+        body.truncate(body.len() - 2);
+        let sync = GroundSync::parse(&body).unwrap();
+        let mut r = Resolver::new(&Limits::default());
+        let mut records = r.records(Stream::F074, &sync);
+        assert!(matches!(records.next_record(), Some(Err(_))));
+        assert!(records.finish().is_err());
+        assert!(r.records(Stream::F074, &sync).finish().is_err());
     }
 }

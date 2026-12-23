@@ -128,7 +128,8 @@ impl ObjectId {
 
 /// Wire selector and index of a tagged unit reference in an MPI message body. This is not an
 /// envelope [`ObjectId`] or an ECS entity ID. Classification does not look up a unit or imply it
-/// exists.
+/// exists. Message types return it from `*_ref` accessors on the fields that use this encoding,
+/// listed in `docs/format/identity.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaggedUnitRef {
     /// `0xFFFF`: no unit.
@@ -153,6 +154,26 @@ impl TaggedUnitRef {
             (0..=2, 0..=0x7FE) => Self::MainTable { selector, index },
             (9 | 10, 0..=0x7FE) => Self::AlternateTable { selector, index },
             _ => Self::Unsupported { raw },
+        }
+    }
+
+    /// The wire value. `from_raw(r.raw()) == r` for every reference.
+    pub fn raw(self) -> u16 {
+        match self {
+            Self::None => u16::MAX,
+            Self::MainTable { selector, index } | Self::AlternateTable { selector, index } => {
+                u16::from(selector) << 11 | index
+            }
+            Self::Unsupported { raw } => raw,
+        }
+    }
+
+    /// The main unit-table index of a [`Self::MainTable`] reference. Which unit
+    /// holds that index depends on the recording state at that packet.
+    pub fn main_index(self) -> Option<u16> {
+        match self {
+            Self::MainTable { index, .. } => Some(index),
+            _ => None,
         }
     }
 }
@@ -594,6 +615,16 @@ pub enum Value<'a> {
 }
 
 impl<'a> Kill<'a> {
+    /// Field 3 as a [`TaggedUnitRef`].
+    pub fn victim_ref(&self) -> Option<TaggedUnitRef> {
+        self.victim_unit.map(TaggedUnitRef::from_raw)
+    }
+
+    /// Field 4 as a [`TaggedUnitRef`].
+    pub fn offender_ref(&self) -> Option<TaggedUnitRef> {
+        self.offender_unit.map(TaggedUnitRef::from_raw)
+    }
+
     pub fn decode(body: &'a [u8]) -> Result<Self> {
         Self::decode_table(&FieldTable::parse(body)?)
     }
@@ -654,6 +685,16 @@ pub struct Damage<'a> {
 }
 
 impl<'a> Damage<'a> {
+    /// Field 1 as a [`TaggedUnitRef`].
+    pub fn victim_ref(&self) -> Option<TaggedUnitRef> {
+        self.victim_unit.map(TaggedUnitRef::from_raw)
+    }
+
+    /// Field 4 as a [`TaggedUnitRef`].
+    pub fn offender_ref(&self) -> Option<TaggedUnitRef> {
+        self.offender_unit.map(TaggedUnitRef::from_raw)
+    }
+
     /// `critical` selects the critical-damage reader (field 6 is a u8).
     /// Severe damage skips field 6 like any unknown field.
     pub fn decode(body: &'a [u8], critical: bool) -> Result<Self> {
@@ -1267,6 +1308,11 @@ pub struct HitEffectData {
 }
 
 impl HitEffectData {
+    /// [`Self::offender_unit`] as a [`TaggedUnitRef`].
+    pub fn offender_ref(&self) -> TaggedUnitRef {
+        TaggedUnitRef::from_raw(self.offender_unit)
+    }
+
     /// `local_pos` quantization scale for category 0 `Aircraft`: `300.0` m.
     pub const SCALE_AIRCRAFT: f32 = 300.0;
     /// `local_pos` quantization scale for category 1 `Tank` / rail: `50.0` m.
@@ -1477,8 +1523,13 @@ impl<'a> RunTriggerAction<'a> {
         Ok(out)
     }
 
-    /// `None` if the filter is absent or not a whole sequence of words. Uninterpreted bits remain
-    /// available in [`Self::filter`].
+    /// [`Self::unit_ids`] as [`TaggedUnitRef`]s.
+    pub fn unit_refs(&self) -> Option<impl ExactSizeIterator<Item = TaggedUnitRef> + 'a> {
+        Some(self.unit_ids()?.map(TaggedUnitRef::from_raw))
+    }
+
+    /// Tagged unit references. `None` if the filter is absent or not a whole sequence of words.
+    /// Uninterpreted bits remain available in [`Self::filter`].
     pub fn unit_ids(&self) -> Option<impl ExactSizeIterator<Item = u16> + 'a> {
         let field = self.filter.filter(|b| b.len % 16 == 0)?;
         let mut r = field.reader();
@@ -2462,6 +2513,36 @@ impl<'a> Envelope<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tagged_unit_refs_keep_their_wire_value() {
+        for raw in 0..=u16::MAX {
+            let r = TaggedUnitRef::from_raw(raw);
+            assert_eq!(r.raw(), raw);
+            let main = matches!(raw >> 11, 0..=2) && raw & 0x7FF != 0x7FF;
+            assert_eq!(r.main_index(), main.then_some(raw & 0x7FF));
+        }
+        let kill = Kill {
+            victim_unit: Some(0x0805),
+            offender_unit: Some(0x4806),
+            ..Kill::default()
+        };
+        assert_eq!(
+            kill.victim_ref(),
+            Some(TaggedUnitRef::MainTable {
+                selector: 1,
+                index: 5
+            })
+        );
+        assert_eq!(
+            kill.offender_ref(),
+            Some(TaggedUnitRef::AlternateTable {
+                selector: 9,
+                index: 6
+            })
+        );
+        assert_eq!(Kill::default().victim_ref(), None);
+    }
 
     #[test]
     fn format_18c37_unit_notices_do_not_enable_other_recipient_or_format_pairs() {

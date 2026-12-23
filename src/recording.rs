@@ -267,6 +267,18 @@ struct PartEntry<S> {
     source: S,
 }
 
+impl<S: PartSource> PartEntry<S> {
+    /// Reopens the source. Its header and layout must still be the ones
+    /// validated by [`Recording::open`].
+    fn reopen(&self, part_number: u16, limits: Limits) -> Result<Replay<S::Reader<'_>>> {
+        let replay = Replay::open(self.source.open()?, limits)?;
+        if replay.header().raw() != self.info.header.raw() || *replay.layout() != self.info.layout {
+            return Err(Error::PartChanged { part: part_number });
+        }
+        Ok(replay)
+    }
+}
+
 /// A validated collection of parts belonging to one WRPL recording.
 ///
 /// Parts are indexed strictly by [`Header::part_number`]. Only each part's
@@ -479,12 +491,43 @@ impl<S: PartSource> Recording<S> {
 
     /// Streams following wire [`PacketType::NextSegment`] edges starting from
     /// an explicit `start_part` (for incomplete recordings missing part `0`, or
-    /// explicit anchor entry inspection).
+    /// explicit anchor entry inspection). A seek snapshot can be the explicit
+    /// start, but a continuation edge never enters one; see
+    /// [`StreamOutcome::SeekSnapshotContinuation`].
     ///
     /// Visited parts are tracked so cycles terminate explicitly with
     /// [`StreamOutcome::ContinuationCycle`].
     pub fn stream_from(&self, start_part: u16) -> RecordingStream<'_, S> {
         RecordingStream::new(self, start_part, true)
+    }
+
+    /// Reads the results DataBlock of the last part in
+    /// `completion.visited_parts` that has a non-empty results section.
+    /// Results can be written before the recording ends, so
+    /// [`LastResults::from_last_visited_part`] tells whether they come from the
+    /// last visited part. Returns `None` when no visited part has results. A
+    /// part whose header or layout changed since [`Recording::open`] fails with
+    /// [`Error::PartChanged`].
+    pub fn last_results(&self, completion: &StreamCompletion) -> Result<Option<LastResults>> {
+        for &part in completion.visited_parts.iter().rev() {
+            let Some(entry) = self.parts.get(&part).filter(|e| {
+                e.info
+                    .layout
+                    .results
+                    .as_ref()
+                    .is_some_and(|r| !r.is_empty())
+            }) else {
+                continue;
+            };
+            if let Some(blk) = entry.reopen(part, self.limits)?.results_blk()? {
+                return Ok(Some(LastResults {
+                    part,
+                    from_last_visited_part: completion.visited_parts.last() == Some(&part),
+                    blk,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Streams packets from a single `part_number` without following its
@@ -742,7 +785,11 @@ pub enum BoundaryAnomaly {
 }
 
 /// Reason why a [`RecordingStream`] stopped.
+///
+/// New outcomes can be added without a breaking release, so a `match` outside
+/// this crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StreamOutcome {
     /// Reached a terminal [`PacketType::EndMarker`] on the followed chain.
     Completed,
@@ -754,11 +801,24 @@ pub enum StreamOutcome {
     /// A [`PacketType::NextSegment`] pointed to a part not present in the
     /// recording (incomplete / truncated recording).
     MissingContinuation { from_part: u16, target_part: u16 },
+    /// A [`PacketType::NextSegment`] pointed to a present server seek
+    /// snapshot. The snapshot is not spliced into the ordinary stream.
+    SeekSnapshotContinuation { from_part: u16, target_part: u16 },
     /// A part reached EOF with neither `NextSegment` nor `EndMarker`.
     UnexpectedPartEof { part: u16 },
     /// A [`PacketType::NextSegment`] formed a cycle back to an already-visited
     /// part.
     ContinuationCycle { from_part: u16, target_part: u16 },
+}
+
+/// Results selected by [`Recording::last_results`].
+#[derive(Debug)]
+pub struct LastResults {
+    pub part: u16,
+    /// Whether `part` is the last part the traversal visited. Results of an
+    /// earlier part are an earlier snapshot.
+    pub from_last_visited_part: bool,
+    pub blk: crate::blk::Blk,
 }
 
 /// Final summary emitted once at the end of a [`RecordingStream`].
@@ -1002,20 +1062,10 @@ impl<'r, S: PartSource + 'r> RecordingStream<'r, S> {
                 return Ok(Some(StreamEvent::StreamEnd(completion)));
             };
 
-            // The source is reopened: its header and layout must still be
-            // the ones validated by `Recording::open`.
             let reader = match entry
-                .source
-                .open()
-                .and_then(|r| Replay::open(r, self.recording.limits))
-                .and_then(|replay| {
-                    if replay.header().raw() != entry.info.header.raw()
-                        || *replay.layout() != entry.info.layout
-                    {
-                        return Err(Error::PartChanged { part: part_number });
-                    }
-                    replay.packets()
-                }) {
+                .reopen(part_number, self.recording.limits)
+                .and_then(Replay::packets)
+            {
                 Ok(r) => r,
                 Err(e) => {
                     self.phase = Phase::Done { failed: true };
@@ -1275,17 +1325,25 @@ impl<'r, S: PartSource + 'r> RecordingStream<'r, S> {
                             target_part,
                         })
                     } else if let Some(target_entry) = self.recording.parts.get(&target_part) {
-                        let preceding_seek_anchor =
-                            associated_seek_anchor(self.recording, target_part);
-                        NextStep::Continue(ContinuationBoundary {
-                            from_part: cursor.part_number,
-                            to_part: target_part,
-                            from_role: cursor.role,
-                            to_role: target_entry.info.role,
-                            from_last_explicit_time_ms: cursor.last_explicit_time_ms,
-                            expected_server_target,
-                            preceding_seek_anchor,
-                        })
+                        if target_entry.info.role == PartRole::SeekSnapshot {
+                            NextStep::Finish(StreamOutcome::SeekSnapshotContinuation {
+                                from_part: cursor.part_number,
+                                target_part,
+                            })
+                        } else {
+                            NextStep::Continue(ContinuationBoundary {
+                                from_part: cursor.part_number,
+                                to_part: target_part,
+                                from_role: cursor.role,
+                                to_role: target_entry.info.role,
+                                from_last_explicit_time_ms: cursor.last_explicit_time_ms,
+                                expected_server_target,
+                                preceding_seek_anchor: associated_seek_anchor(
+                                    self.recording,
+                                    target_part,
+                                ),
+                            })
+                        }
                     } else {
                         NextStep::Finish(StreamOutcome::MissingContinuation {
                             from_part: cursor.part_number,

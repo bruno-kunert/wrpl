@@ -7,11 +7,12 @@ The Rust library and `wrpl` CLI implement the [format specification](format/READ
 | Layer | API |
 |---|---|
 | Header and section boundaries | `Replay`, `Header`, `Layout` |
-| Settings and results sections | `Replay::settings_blk`, `Replay::results_blk`, `blk` |
+| Settings and results sections | `Replay::settings_blk`, `Replay::results_blk`, `blk`, `results` |
 | Packet stream decompression and framing | `Replay::packets`, `PacketReader`, `Packet` |
 | Payload bit access | `bits` |
 | Payload decoding | Format-aware APIs in `aircraft`, `mpi`, `ecs` and their supporting modules |
-| Multipart traversal and seek snapshots | `recording::Recording`, `recording::RecordingStream` |
+| Multipart traversal and seek snapshots | `recording::Recording`, `recording::RecordingStream`, `Recording::last_results` |
+| Ground-sync delta resolution | `ground_sync::Resolver` (or `ground_sync::History` per stream) |
 | Format support | `version::support`, `Header::support` |
 
 ## Untrusted input
@@ -32,7 +33,18 @@ Some payloads need context from earlier in the recording. ECS entity messages ne
 
 ## Multipart recordings
 
-`recording::Recording` validates part identity and ordering. It does not infer context across a missing or ambiguous part. Ordinary playback and seek snapshots are traversed separately, and a snapshot is not assumed to carry sufficient decoder or game state.
+`recording::Recording` validates part identity and ordering. It does not infer context across a missing or ambiguous part. Ordinary playback and seek snapshots are traversed separately, and a snapshot is not assumed to carry sufficient decoder or game state. A continuation link that points to a seek snapshot ends the ordinary stream with `StreamOutcome::SeekSnapshotContinuation`. `StreamOutcome` is non-exhaustive, so matches need a wildcard arm. A snapshot can still be read with `stream_from` or `stream_part`.
+
+`Recording::last_results` reads the results of the last traversed part that has them and reports whether that part is the last one traversed. Results written in an earlier part are an earlier snapshot.
+
+## Typed values
+
+| Type | Meaning |
+|---|---|
+| `mpi::TaggedUnitRef` | Classification of a tagged unit reference. `*_ref` accessors on message types return it for fields that use the encoding. It does not look up a unit. |
+| `damage_model::HpGrade` | Four-bit health grade. It stands for a range of HP values. |
+| `damage_model::PartHp` | Exact HP or a grade. `PartHp::compare` orders two values only when the records establish the order. |
+| `results::PlayerResult` | One results row with typed account ID, team and counters. Absent or differently typed keys are `None`. |
 
 ## CLI coverage accounting
 

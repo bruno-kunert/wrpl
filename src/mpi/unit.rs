@@ -602,6 +602,11 @@ pub struct UnitTargetSelection<'a> {
 }
 
 impl<'a> UnitTargetSelection<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn target_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.target_raw.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Decodes the field table.
     pub fn decode(table: &FieldTable<'a>) -> Result<Self> {
         let mut m = Self::default();
@@ -673,6 +678,11 @@ pub struct UnitHitEvent<'a> {
 }
 
 impl<'a> UnitHitEvent<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn unit_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.unit_raw.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Decodes the field table.
     pub fn decode(table: &FieldTable<'a>) -> Result<Self> {
         let mut m = Self::default();

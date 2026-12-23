@@ -577,6 +577,182 @@ fn handles_incomplete_recordings_missing_continuation_anchor_and_start() {
 }
 
 #[test]
+fn continuation_cannot_enter_a_seek_snapshot() {
+    let part = |part_number, pkts: &[_]| {
+        build_part(
+            PartSpec {
+                part_number,
+                ..PartSpec::default()
+            },
+            pkts,
+        )
+    };
+    let p0 = part(0, &[next_seg(2)]);
+    let p2 = part(2, &[next_seg(3)]);
+    let p3 = part(3, &[(PacketType::EndMarker as u16, Some(10), vec![])]);
+    let recording = Recording::open([p3, p2, p0], Limits::default()).unwrap();
+
+    let ordinary = drain_completion(&mut recording.stream());
+    assert_eq!(
+        ordinary.outcome,
+        StreamOutcome::SeekSnapshotContinuation {
+            from_part: 0,
+            target_part: 2
+        },
+    );
+    assert_eq!(ordinary.visited_parts, [0]);
+    assert_eq!(ordinary.total_packets, 1);
+    assert_eq!(ordinary.unvisited_ordinary_parts, [3]);
+    assert_eq!(ordinary.seek_anchors_present, [2]);
+    assert!(
+        ordinary
+            .anomalies
+            .contains(&BoundaryAnomaly::UnexpectedContinuationTarget {
+                from_part: 0,
+                actual_target: 2,
+                expected_target: 1,
+            })
+    );
+
+    // An explicit start may still be a seek snapshot.
+    let explicit = drain_completion(&mut recording.stream_from(2));
+    assert_eq!(explicit.outcome, StreamOutcome::Completed);
+    assert_eq!(explicit.visited_parts, [2, 3]);
+}
+
+#[test]
+fn even_client_parts_remain_ordinary_continuations() {
+    let client = PartSpec {
+        player_no: 0,
+        ..PartSpec::default()
+    };
+    let p0 = build_part(
+        client,
+        &[(
+            PacketType::NextSegment as u16,
+            Some(10),
+            2u16.to_le_bytes().to_vec(),
+        )],
+    );
+    let p2 = build_part(
+        PartSpec {
+            part_number: 2,
+            ..client
+        },
+        &[(PacketType::EndMarker as u16, Some(10), vec![])],
+    );
+    let recording = Recording::open([p2, p0], Limits::default()).unwrap();
+    let completion = drain_completion(&mut recording.stream());
+    assert!(completion.is_clean_complete());
+    assert_eq!(completion.visited_parts, [0, 2]);
+    assert!(completion.seek_anchors_present.is_empty());
+}
+
+/// Appends a results section: a plain DataBlock whose root has one integer
+/// parameter `a = value`.
+fn with_results(mut part: Vec<u8>, value: i32) -> Vec<u8> {
+    let offset = part.len() as u32;
+    part[684..688].copy_from_slice(&offset.to_le_bytes());
+    part.extend([1, 1, 2, b'a', 0, 1, 1, 0]);
+    part.extend((2u32 << 24).to_le_bytes());
+    part.extend(value.to_le_bytes());
+    part.extend([0, 1, 0]);
+    part
+}
+
+#[test]
+fn last_results_come_from_the_last_visited_part_with_results() {
+    use wrpl::blk::Value;
+    let part = |part_number, pkts: &[_]| {
+        build_part(
+            PartSpec {
+                part_number,
+                ..PartSpec::default()
+            },
+            pkts,
+        )
+    };
+    let end = (PacketType::EndMarker as u16, Some(10), vec![]);
+    let p0 = with_results(part(0, &[next_seg(1)]), 1);
+    let p1 = with_results(part(1, &[next_seg(3)]), 2);
+    // Not visited by the ordinary stream.
+    let p2 = with_results(part(2, &[next_seg(3)]), 9);
+    let p3 = part(3, std::slice::from_ref(&end));
+    fn value(r: &wrpl::recording::LastResults) -> Option<Value<'_>> {
+        r.blk.root().param(b"a")
+    }
+
+    let recording = Recording::open([p0.clone(), p1.clone(), p2, p3], Limits::default()).unwrap();
+    let completion = drain_completion(&mut recording.stream());
+    assert_eq!(completion.visited_parts, [0, 1, 3]);
+    let last = recording.last_results(&completion).unwrap().unwrap();
+    assert_eq!((last.part, last.from_last_visited_part), (1, false));
+    assert_eq!(value(&last), Some(Value::Int(2)));
+
+    let terminal = with_results(part(3, std::slice::from_ref(&end)), 3);
+    let recording = Recording::open([p0.clone(), p1.clone(), terminal], Limits::default()).unwrap();
+    let completion = drain_completion(&mut recording.stream());
+    let last = recording.last_results(&completion).unwrap().unwrap();
+    assert_eq!((last.part, last.from_last_visited_part), (3, true));
+    assert_eq!(value(&last), Some(Value::Int(3)));
+
+    // An empty results section in the last part does not hide earlier results.
+    let mut empty = part(3, std::slice::from_ref(&end));
+    let len = empty.len() as u32;
+    empty[684..688].copy_from_slice(&len.to_le_bytes());
+    let recording = Recording::open([p0, p1, empty], Limits::default()).unwrap();
+    let completion = drain_completion(&mut recording.stream());
+    let last = recording.last_results(&completion).unwrap().unwrap();
+    assert_eq!((last.part, last.from_last_visited_part), (1, false));
+
+    let bare = Recording::open([part(0, &[end])], Limits::default()).unwrap();
+    let completion = drain_completion(&mut bare.stream());
+    assert!(bare.last_results(&completion).unwrap().is_none());
+}
+
+#[test]
+fn last_results_reject_a_changed_part() {
+    /// Yields `first` for the first `stable` opens, then `later`.
+    struct Changing {
+        first: Vec<u8>,
+        later: Vec<u8>,
+        stable: u32,
+        opens: std::cell::Cell<u32>,
+    }
+    impl wrpl::recording::PartSource for Changing {
+        type Reader<'a> = std::io::Cursor<&'a [u8]>;
+
+        fn open(&self) -> wrpl::Result<Self::Reader<'_>> {
+            let n = self.opens.get();
+            self.opens.set(n + 1);
+            let data = if n < self.stable {
+                &self.first
+            } else {
+                &self.later
+            };
+            Ok(std::io::Cursor::new(data.as_slice()))
+        }
+    }
+    let end = [(PacketType::EndMarker as u16, Some(10), vec![])];
+    let first = with_results(build_part(PartSpec::default(), &end), 1);
+    let mut later = first.clone();
+    later.push(0);
+    // `Recording::open` and the stream see `first`; the results read sees `later`.
+    let source = Changing {
+        first,
+        later,
+        stable: 2,
+        opens: std::cell::Cell::new(0),
+    };
+    let recording = Recording::open([source], Limits::default()).unwrap();
+    let completion = drain_completion(&mut recording.stream());
+    assert!(matches!(
+        recording.last_results(&completion),
+        Err(Error::PartChanged { part: 0 })
+    ));
+}
+
+#[test]
 fn detects_contradictory_boundaries_timestamp_semantics_and_caps_anomalies() {
     let base = PartSpec::default();
 
