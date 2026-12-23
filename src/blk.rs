@@ -708,16 +708,28 @@ impl<'a> Block<'a> {
         self.raw.name.checked_sub(1).map(|id| self.blk.name(id))
     }
 
+    fn raw_params(&self) -> &'a [RawParam] {
+        let start = self.raw.first_param as usize;
+        &self.blk.params[start..start + usize::from(self.raw.param_count)]
+    }
+
     /// Parameters of this block, in file order.
     pub fn params(&self) -> impl ExactSizeIterator<Item = Param<'a>> + use<'a> {
         let blk = self.blk;
-        let start = self.raw.first_param as usize;
-        blk.params[start..start + usize::from(self.raw.param_count)]
+        self.raw_params().iter().map(move |&p| Param {
+            name: blk.name(p.name),
+            value: blk.value(p),
+        })
+    }
+
+    /// Value of the first parameter named `name`. Names can repeat within a
+    /// block; [`Self::params`] yields every occurrence.
+    pub fn param(&self, name: &[u8]) -> Option<Value<'a>> {
+        let blk = self.blk;
+        self.raw_params()
             .iter()
-            .map(move |&p| Param {
-                name: blk.name(p.name),
-                value: blk.value(p),
-            })
+            .find(|p| blk.name(p.name) == name)
+            .map(|&p| blk.value(p))
     }
 
     /// Child blocks, in file order.

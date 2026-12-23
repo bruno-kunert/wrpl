@@ -1672,6 +1672,13 @@ pub struct Killer<'a> {
     pub name: Cow<'a, [u8]>,
 }
 
+impl Killer<'_> {
+    /// [`Self::unit`] as a [`crate::mpi::TaggedUnitRef`].
+    pub fn unit_ref(&self) -> crate::mpi::TaggedUnitRef {
+        crate::mpi::TaggedUnitRef::from_raw(self.unit)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RearmState<'a> {
     data: BitBlock<'a>,

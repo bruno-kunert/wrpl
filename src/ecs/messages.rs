@@ -690,6 +690,11 @@ pub struct OffenderRef {
 }
 
 impl OffenderRef {
+    /// [`Self::unit_id`] as a [`crate::mpi::TaggedUnitRef`].
+    pub fn unit_ref(&self) -> crate::mpi::TaggedUnitRef {
+        crate::mpi::TaggedUnitRef::from_raw(self.unit_id)
+    }
+
     pub(crate) fn read(r: &mut BitReader<'_>) -> std::result::Result<Self, super::BitError> {
         Ok(Self {
             unit_id: r.u16_le()?,

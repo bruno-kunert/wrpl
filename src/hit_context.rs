@@ -1,5 +1,6 @@
-//! Hit-context MPI message (`0xF15F` on category 0/1 unit objects).
-//! Format `0x18C2D`. Layout and evidence: `docs/format/mpi.md`.
+//! Hit-context MPI messages on category 0/1 unit objects: server `0xF15F`
+//! ([`HitContext`]) and client `0xD0FE` ([`ClientHitContext`]), formats
+//! `0x18C2D` and `0x18C37`. Layout and evidence: `docs/format/mpi.md`.
 //!
 //! Layers: [`HitContext::decode`] / [`HitContext::decode_table`] parses the
 //! outer [`FieldTable`] (offender unit id, embedded `danet::BitStream` framing,
@@ -88,6 +89,16 @@ impl<'a> HitContextStream<'a> {
 }
 
 impl<'a> HitContext<'a> {
+    /// Field 1 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn offender_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.offender_unit.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
+    /// Field 3 as a [`crate::mpi::TaggedUnitRef`].
+    pub fn spawner_ref(&self) -> Option<crate::mpi::TaggedUnitRef> {
+        self.spawner_unit.map(crate::mpi::TaggedUnitRef::from_raw)
+    }
+
     /// Parses the outer field table and field-2 bit-stream framing.
     ///
     /// Does not parse the inner [`HitContextData`] stream. Call [`Self::data`]
@@ -184,6 +195,7 @@ pub enum PartHealth {
 }
 
 impl PartHealth {
+    /// Exact fixed-point pre-hit HP.
     pub fn pre_hp_fixed(self) -> u16 {
         match self {
             Self::Unchanged => u16::MAX,
@@ -192,6 +204,24 @@ impl PartHealth {
         }
     }
 
+    /// Post-hit health as recorded: exact unless the writer sent a grade.
+    /// `None` for a wire grade above 15, which is not a valid grade. Pre-hit HP
+    /// ([`Self::pre_hp_fixed`]) is always exact.
+    pub fn post_hp(self) -> Option<crate::damage_model::PartHp> {
+        use crate::damage_model::{HpGrade, PartHp};
+        Some(match self {
+            Self::Damaged {
+                post_grade: Some(g),
+                ..
+            } => PartHp::Graded(HpGrade::new(g)?),
+            other => PartHp::Exact(other.post_hp_fixed()),
+        })
+    }
+
+    /// Fixed-point HP as the reader stores it in the post-hit slot. A graded
+    /// value is `grade << 12` (truncated to 16 bits), so a full part reads
+    /// `0xF000` and comparing it with [`Self::pre_hp_fixed`] overstates damage.
+    /// Compare with [`Self::post_hp`] instead.
     pub fn post_hp_fixed(self) -> u16 {
         match self {
             Self::Unchanged => u16::MAX,
@@ -651,7 +681,8 @@ impl<'a> ClientHitContext<'a> {
 }
 
 /// Per-part health entry in client hit-context `0xD0FE`. Unlike server `0xF15F`, the secondary HP
-/// field is a full 16-bit fixed-point value rather than an 8-bit grade.
+/// field is a full 16-bit fixed-point value rather than an 8-bit grade, so both pre-hit and
+/// post-hit HP are exact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientPartHealth {
     /// `changed == 0`: full HP (`0xFFFF`) in both pre-hit and post-hit slots.
@@ -1069,7 +1100,41 @@ impl<'a> ClientHitContextData<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::damage_model::{HpGrade, PartHp};
     use crate::mpi::{self, FieldTable, Message, ObjectId};
+
+    #[test]
+    fn post_hit_hp_is_a_grade_only_when_one_was_sent() {
+        let damaged = |hp_fixed, post_grade| PartHealth::Damaged {
+            hp_fixed,
+            post_grade,
+        };
+        let full = damaged(None, Some(15));
+        // The stored slot value understates full health.
+        assert_eq!(
+            (full.pre_hp_fixed(), full.post_hp_fixed()),
+            (0xFFFF, 0xF000)
+        );
+        assert_eq!(
+            full.post_hp(),
+            Some(PartHp::Graded(HpGrade::new(15).unwrap()))
+        );
+        assert_eq!(
+            full.post_hp()
+                .unwrap()
+                .compare(PartHp::Exact(full.pre_hp_fixed())),
+            None
+        );
+        assert_eq!(
+            damaged(Some(0x8000), None).post_hp(),
+            Some(PartHp::Exact(0x8000))
+        );
+        // Not a valid grade; the stored slot value keeps the truncated shift.
+        let invalid = damaged(Some(0x8000), Some(16));
+        assert_eq!((invalid.post_hp(), invalid.post_hp_fixed()), (None, 0));
+        assert_eq!(PartHealth::Zero.post_hp(), Some(PartHp::Exact(0)));
+        assert_eq!(PartHealth::Unchanged.post_hp(), Some(PartHp::Exact(0xFFFF)));
+    }
 
     #[derive(Default)]
     struct BitWriter {

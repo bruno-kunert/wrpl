@@ -4,6 +4,7 @@
 use std::io::Cursor;
 
 use wrpl::blk::{self, Format, Value};
+use wrpl::results;
 use wrpl::{Error, HEADER_LEN, Limits, Replay};
 
 fn varint(out: &mut Vec<u8>, mut v: u64) {
@@ -743,4 +744,66 @@ fn replay_exposes_settings_blk() {
     assert_eq!(blk.root().name(), Some(&b"root"[..]));
     assert!(r.results_blk().unwrap().is_none());
     assert!(replay(&[]).settings_blk().unwrap().is_none());
+}
+
+#[test]
+fn param_and_player_results_use_the_first_occurrence() {
+    let names = [
+        "player",
+        "userId",
+        "team",
+        "kills",
+        "teamKills",
+        "shellIntgerceptions",
+        "other",
+    ];
+    let params = [
+        // Row with a repeated `kills`: the first occurrence is used.
+        (1, 1, 0),
+        (2, 2, 2),
+        (3, 2, 3),
+        (4, 2, 1),
+        (3, 2, 99),
+        (5, 2, 4),
+        // Negative account ID kept; a differently typed team is None. A repeated key whose
+        // first occurrence has another type is None as well.
+        (1, 1, 6),
+        (2, 3, 0.5f32.to_bits()),
+        (3, 3, 1.0f32.to_bits()),
+        (3, 2, 5),
+        // Not a decimal account ID.
+        (1, 1, 9),
+        (2, 2, 1),
+        // A non-player block is not a row.
+        (1, 1, 0),
+    ];
+    let b = Fixture {
+        names: &names,
+        data: b"12345\0-7\0x1\0",
+        params: &params,
+        blocks: &[
+            (0, 0, 4, 1, None),
+            (1, 6, 0, 0, None),
+            (1, 4, 0, 0, None),
+            (1, 2, 0, 0, None),
+            (7, 1, 0, 0, None),
+        ],
+    }
+    .encode(1);
+    let blk = decode(&b).unwrap();
+    let first = blk.root().blocks().next().unwrap();
+    assert_eq!(first.param(b"kills"), Some(Value::Int(3)));
+    assert_eq!(first.param(b"deaths"), None);
+    let rows: Vec<_> = results::players(&blk).collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!((rows[0].user_id, rows[0].team), (Some(12345), Some(2)));
+    assert_eq!(
+        rows[0].counters().collect::<Vec<_>>(),
+        [("kills", 3), ("teamKills", 1), ("shellIntgerceptions", 4)]
+    );
+    assert_eq!(
+        (rows[1].user_id, rows[1].team, rows[1].counter("kills")),
+        (Some(-7), None, None)
+    );
+    assert_eq!((rows[2].user_id, rows[2].team), (None, Some(1)));
 }

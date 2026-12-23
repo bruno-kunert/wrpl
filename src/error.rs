@@ -58,8 +58,8 @@ pub enum Error {
     /// A payload uses a variant whose layout this crate has not established.
     /// The data may be valid.
     UnsupportedLayout(&'static str),
-    /// A ground-sync (`0xF074`) delta is well formed, but the earlier state
-    /// it refers to is unavailable.
+    /// A ground-sync (`0xF074` or `0xF073`) delta is well formed, but the
+    /// earlier state it refers to is unavailable.
     GroundDeltaBaseMissing {
         unit: u16,
         sequence: u16,

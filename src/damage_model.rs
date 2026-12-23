@@ -534,11 +534,120 @@ pub enum CompactPart {
 }
 
 impl CompactPart {
-    /// Fixed-point HP as written to the native part by the compact reader.
+    /// The recorded health: exactly full for [`Self::Default`], otherwise a
+    /// grade.
+    pub fn hp(self) -> PartHp {
+        match self {
+            Self::Default => PartHp::Exact(u16::MAX),
+            // The reader takes four bits, so the grade is always valid.
+            Self::Quantized { hp_grade, .. } => PartHp::Graded(HpGrade(hp_grade & 0xF)),
+        }
+    }
+
+    /// The two-bit state code. Zero for [`Self::Default`].
+    pub fn state_code(self) -> u8 {
+        match self {
+            Self::Default => 0,
+            Self::Quantized { state_code, .. } => state_code,
+        }
+    }
+
+    /// Fixed-point HP as the compact reader stores it: `grade << 12` for a
+    /// quantized part. Grade 15 gives `0xF000`, below the exact full `0xFFFF`,
+    /// so compare health with [`Self::hp`] instead.
     pub fn relative_hp_fixed(self) -> u16 {
         match self {
             Self::Default => u16::MAX,
             Self::Quantized { hp_grade, .. } => u16::from(hp_grade) << 12,
+        }
+    }
+}
+
+/// Four-bit part health grade. The writer derives it from fixed-point HP as
+/// `max(hp != 0, hp >> 12)`, so a grade stands for a range of HP values
+/// ([`Self::hp_range`]), not one value. Compact health (`0xF0CB`, `0xF156`)
+/// and HitContext (`0xF15F`) post-hit health use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HpGrade(u8);
+
+impl HpGrade {
+    /// `None` above 15.
+    pub fn new(grade: u8) -> Option<Self> {
+        (grade <= 15).then_some(Self(grade))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The grade the writer derives from fixed-point `hp`.
+    pub fn of_hp(hp: u16) -> Self {
+        Self((hp >> 12).max(u16::from(hp != 0)) as u8)
+    }
+
+    /// The fixed-point HP values the grade stands for.
+    ///
+    /// | Grade | HP range |
+    /// |---|---|
+    /// | 0 | `0` |
+    /// | 1 | `0x0001..=0x1FFF` |
+    /// | `g` ≥ 2 | `g << 12 ..= g << 12 \| 0xFFF` |
+    pub fn hp_range(self) -> std::ops::RangeInclusive<u16> {
+        match self.0 {
+            0 => 0..=0,
+            1 => 1..=0x1FFF,
+            g => u16::from(g) << 12..=u16::from(g) << 12 | 0xFFF,
+        }
+    }
+}
+
+/// Recorded part health: exact fixed-point HP (`hp / 65535` of full health),
+/// or only an [`HpGrade`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PartHp {
+    Exact(u16),
+    Graded(HpGrade),
+}
+
+impl PartHp {
+    /// The fixed-point HP values this record admits.
+    pub fn hp_range(self) -> std::ops::RangeInclusive<u16> {
+        match self {
+            Self::Exact(hp) => hp..=hp,
+            Self::Graded(grade) => grade.hp_range(),
+        }
+    }
+
+    pub fn exact(self) -> Option<u16> {
+        match self {
+            Self::Exact(hp) => Some(hp),
+            Self::Graded(_) => None,
+        }
+    }
+
+    /// Orders two healths when the records establish an order: both admit one
+    /// single equal value, or their ranges are disjoint. Returns `None` when
+    /// the ranges overlap otherwise, for example exactly full HP against
+    /// grade 15.
+    ///
+    /// ```
+    /// use std::cmp::Ordering;
+    /// use wrpl::damage_model::{HpGrade, PartHp};
+    ///
+    /// let g = |g| PartHp::Graded(HpGrade::new(g).unwrap());
+    /// assert_eq!(PartHp::Exact(0xFFFF).compare(g(15)), None);
+    /// assert_eq!(g(14).compare(PartHp::Exact(0xFFFF)), Some(Ordering::Less));
+    /// ```
+    pub fn compare(self, other: Self) -> Option<std::cmp::Ordering> {
+        let (a, b) = (self.hp_range(), other.hp_range());
+        if a.end() < b.start() {
+            Some(std::cmp::Ordering::Less)
+        } else if a.start() > b.end() {
+            Some(std::cmp::Ordering::Greater)
+        } else if a.start() == a.end() && a == b {
+            Some(std::cmp::Ordering::Equal)
+        } else {
+            None
         }
     }
 }
@@ -724,6 +833,43 @@ impl<'a> DamageVisuals<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_hp_lies_in_the_range_of_its_written_grade() {
+        for hp in 0..=u16::MAX {
+            let grade = HpGrade::of_hp(hp);
+            assert!(grade.hp_range().contains(&hp), "{hp:#x}");
+            assert_eq!(HpGrade::new(grade.get()), Some(grade));
+        }
+        assert_eq!(HpGrade::new(16), None);
+        assert_eq!(HpGrade::of_hp(0x1FFF), HpGrade::of_hp(1));
+        assert_eq!(HpGrade::of_hp(0x2000).get(), 2);
+    }
+
+    #[test]
+    fn part_hp_orders_only_what_the_records_establish() {
+        use std::cmp::Ordering::*;
+        let g = |g| PartHp::Graded(HpGrade::new(g).unwrap());
+        // Exactly full and grade 15 overlap: no order.
+        assert_eq!(PartHp::Exact(u16::MAX).compare(g(15)), None);
+        assert_eq!(g(15).compare(g(15)), None);
+        assert_eq!(g(14).compare(g(15)), Some(Less));
+        assert_eq!(g(15).compare(PartHp::Exact(0xEFFF)), Some(Greater));
+        assert_eq!(g(0).compare(PartHp::Exact(0)), Some(Equal));
+        assert_eq!(g(1).compare(PartHp::Exact(0x2000)), Some(Less));
+        assert_eq!(g(1).compare(PartHp::Exact(0x1FFF)), None);
+        assert_eq!(
+            PartHp::Exact(0xF800).compare(PartHp::Exact(0xF000)),
+            Some(Greater)
+        );
+        assert_eq!(CompactPart::Default.hp(), PartHp::Exact(u16::MAX));
+        let q = CompactPart::Quantized {
+            hp_grade: 15,
+            state_code: 2,
+        };
+        assert_eq!((q.hp(), q.state_code()), (g(15), 2));
+        assert_eq!(q.relative_hp_fixed(), 0xF000);
+    }
 
     fn embedded_bytes(bits: &[bool]) -> Vec<u8> {
         let n = u16::try_from(bits.len()).unwrap();

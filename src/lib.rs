@@ -11,11 +11,11 @@
 //! | Layer | Items |
 //! |---|---|
 //! | Container | [`Replay`], [`Header`], [`Layout`], [`version`] (format support) |
-//! | DataBlocks | [`blk`] (settings, results and embedded BLKs) |
+//! | DataBlocks | [`blk`] (settings, results and embedded BLKs), [`results`] (typed results rows) |
 //! | Packet stream | [`Compression`], [`PacketReader`], [`Packet`], [`bits`] (payload bit stream) |
 //! | Simple payloads | [`payload`] (types 3, 5 and 8) |
 //! | Aircraft | [`aircraft`] (type 2) |
-//! | MPI messages | [`mpi`] (type 4 envelope), [`ground_sync`] (`0xF074`, `0xF073`), [`projectile_sync`] (`0xF11A`, `0xF0DB`), [`reflection`] (`0xF02D`, `0xF0AA`, `0xD136`), [`replica`] (`0xD039`), [`hit_camera`] (`0xF0C2`, `0xF0BC`), [`hit_context`] (`0xF15F`, `0xF169`), [`damage_model`] (`0xF09A`, `0xF0CB`) |
+//! | MPI messages | [`mpi`] (type 4 envelope), [`ground_sync`] (`0xF074`, `0xF073`), [`projectile_sync`] (`0xF11A`, `0xF0DB`), [`reflection`] (`0xF02D`, `0xF0AA`, `0xD136`), [`replica`] (`0xD039`), [`hit_camera`] (`0xF0C2`, `0xF0BC`), [`hit_context`] (`0xF15F`, `0xD0FE`), [`damage_model`] (`0xF09A`, `0xF0CB`, `0xF156`, `0xF0AB`) |
 //! | ECS | [`ecs`] (type 6) |
 //! | Shared | [`phys`] (physics states embedded in ECS and MPI messages), [`weapon`] (weapon and trigger identity), [`spatial`] (Euler-angle convention) |
 //! | Recordings | [`recording`] (multipart traversal, provenance and anchor classification above [`Replay`]) |
@@ -86,6 +86,7 @@ pub mod projectile_sync;
 pub mod recording;
 pub mod reflection;
 pub mod replica;
+pub mod results;
 pub mod spatial;
 pub mod version;
 pub mod weapon;

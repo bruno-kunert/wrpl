@@ -5,7 +5,7 @@
 //!
 //! Uses [`wrpl::recording::Recording`] to group the parts, follow ordinary
 //! continuation links and skip seek snapshots, plus [`wrpl::payload::chat`],
-//! [`wrpl::mpi::envelope`] and the results DataBlock.
+//! [`wrpl::mpi::envelope`] and [`wrpl::results`].
 //!
 //! Usage: `cargo run --example match_summary -- <file.wrpl> [more-parts.wrpl ...]`
 //!
@@ -23,9 +23,9 @@ use std::process::ExitCode;
 
 use wrpl::blk::Value;
 use wrpl::recording::{
-    ContinuationBoundary, PartRole, Recording, RecordingPacket, StreamCompletion, StreamEvent,
-    StreamOutcome,
+    PartRole, Recording, RecordingPacket, StreamCompletion, StreamEvent, StreamOutcome,
 };
+use wrpl::results::{self, PlayerResult};
 use wrpl::version::{FORMAT_18C2D, FORMAT_18C37};
 use wrpl::{Limits, PacketType, mpi, payload};
 
@@ -41,7 +41,6 @@ fn main() -> ExitCode {
 
 enum TraversalEnd {
     Finished(StreamCompletion),
-    SeekTarget(ContinuationBoundary),
     ReadError(wrpl::Error),
 }
 
@@ -91,11 +90,8 @@ fn summarize(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         match stream.next_event() {
             Ok(Some(StreamEvent::PartStart(event))) => visited.push(event.part.part_number()),
             Ok(Some(StreamEvent::Packet(packet))) => counts.observe(packet, format),
-            // Continuation is emitted before the target is opened. Do not follow a
-            // malformed ordinary link into a seek snapshot, even to reach later parts.
-            Ok(Some(StreamEvent::Continuation(link))) if link.to_role == PartRole::SeekSnapshot => {
-                break TraversalEnd::SeekTarget(link);
-            }
+            // A link into a seek snapshot ends the stream with
+            // `StreamOutcome::SeekSnapshotContinuation`.
             Ok(Some(StreamEvent::StreamEnd(done))) => break TraversalEnd::Finished(done),
             Ok(Some(_)) => {}
             Ok(None) => return Err("traversal ended without a completion event".into()),
@@ -152,11 +148,6 @@ fn summarize(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
                 writeln!(out, "  {hidden} more traversal anomalies")?;
             }
         }
-        TraversalEnd::SeekTarget(link) => writeln!(
-            out,
-            "Ordinary traversal: incomplete (part {} points to seek snapshot {})",
-            link.from_part, link.to_part
-        )?,
         TraversalEnd::ReadError(error) => {
             writeln!(out, "Ordinary traversal: incomplete (read error: {error})")?
         }
@@ -323,11 +314,7 @@ fn write_player_results(
                 continue;
             }
         };
-        let root = blk.root();
-        let mut players = root
-            .blocks()
-            .filter(|block| block.name() == Some(b"player"))
-            .peekable();
+        let mut players = results::players(&blk).peekable();
         if players.peek().is_none() {
             continue;
         }
@@ -338,7 +325,7 @@ fn write_player_results(
         };
         writeln!(out, "Player results (DataBlock in part {number}{note}):")?;
         for player in players {
-            writeln!(out, "  {}", PlayerRow::from_block(player))?;
+            writeln!(out, "  {}", PlayerRow::new(&player))?;
         }
         return Ok(());
     }
@@ -352,8 +339,8 @@ fn write_player_results(
 /// `kills` is the scoreboard's aircraft-kill column, not a total; `groundKills`,
 /// `navalKills`, `assists`, `captureZone`, `deaths` and `score` are reported as
 /// stored. Counters are not summed: the native counters are not a proven disjoint
-/// partition. A missing or differently typed key is `unavailable`, never zero.
-#[derive(Default)]
+/// partition. A missing or differently typed key is `unavailable`, never zero. A
+/// repeated key uses its first occurrence.
 struct PlayerRow<'a> {
     name: Option<&'a [u8]>,
     score: Option<i32>,
@@ -366,26 +353,21 @@ struct PlayerRow<'a> {
 }
 
 impl<'a> PlayerRow<'a> {
-    fn from_block(player: wrpl::blk::Block<'a>) -> Self {
-        let mut row = Self::default();
-        for param in player.params() {
-            let slot = match (param.name, param.value) {
-                (b"name", Value::Str(value)) if !value.is_empty() => {
-                    row.name = Some(value);
-                    continue;
-                }
-                (b"score", Value::Int(value)) => (&mut row.score, value),
-                (b"kills", Value::Int(value)) => (&mut row.air_kills, value),
-                (b"groundKills", Value::Int(value)) => (&mut row.ground_kills, value),
-                (b"navalKills", Value::Int(value)) => (&mut row.naval_kills, value),
-                (b"assists", Value::Int(value)) => (&mut row.assists, value),
-                (b"captureZone", Value::Int(value)) => (&mut row.zone_captures, value),
-                (b"deaths", Value::Int(value)) => (&mut row.deaths, value),
-                _ => continue,
-            };
-            *slot.0 = Some(slot.1);
+    fn new(row: &PlayerResult<'a>) -> Self {
+        let name = match row.block.param(b"name") {
+            Some(Value::Str(name)) if !name.is_empty() => Some(name),
+            _ => None,
+        };
+        Self {
+            name,
+            score: row.counter("score"),
+            air_kills: row.counter("kills"),
+            ground_kills: row.counter("groundKills"),
+            naval_kills: row.counter("navalKills"),
+            assists: row.counter("assists"),
+            zone_captures: row.counter("captureZone"),
+            deaths: row.counter("deaths"),
         }
-        row
     }
 }
 
@@ -534,9 +516,9 @@ mod tests {
                 int(9, 6),                // not reported
             ],
         );
-        let player = blk.root().blocks().next().unwrap();
+        let player = results::players(&blk).next().unwrap();
         assert_eq!(
-            PlayerRow::from_block(player).to_string(),
+            PlayerRow::new(&player).to_string(),
             "name=Tester\u{417}#1 | score=1520 | air kills=1 | ground kills=4 \
              | naval kills=unavailable | assists=2 | zone captures=0 | deaths=3"
         );
@@ -545,9 +527,9 @@ mod tests {
     #[test]
     fn missing_keys_are_unavailable_not_zero() {
         let blk = results_blk(&["player", "kills", "name"], b"\0", &[(1, 2, 0), (2, 1, 0)]);
-        let player = blk.root().blocks().next().unwrap();
+        let player = results::players(&blk).next().unwrap();
         assert_eq!(
-            PlayerRow::from_block(player).to_string(),
+            PlayerRow::new(&player).to_string(),
             "name=unavailable | score=unavailable | air kills=0 | ground kills=unavailable \
              | naval kills=unavailable | assists=unavailable | zone captures=unavailable \
              | deaths=unavailable"
