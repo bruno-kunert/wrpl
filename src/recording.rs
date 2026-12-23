@@ -784,8 +784,10 @@ pub enum BoundaryAnomaly {
     },
 }
 
-/// Reason why a [`RecordingStream`] stopped. New outcomes can be added in
-/// minor releases, so a `match` needs a wildcard arm.
+/// Reason why a [`RecordingStream`] stopped.
+///
+/// New outcomes can be added without a breaking release, so a `match` outside
+/// this crate needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StreamOutcome {
