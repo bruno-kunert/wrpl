@@ -44,6 +44,8 @@ Some payloads need context from earlier in the recording. ECS entity messages ne
 | `mpi::TaggedUnitRef` | Classification of a tagged unit reference. `*_ref` accessors on message types return it for fields that use the encoding. It does not look up a unit. |
 | `damage_model::HpGrade` | Four-bit health grade. It stands for a range of HP values. |
 | `damage_model::PartHp` | Exact HP or a grade. `PartHp::compare` orders two values only when the records establish the order. |
+| `aircraft::Target` | Sensor target. Accessors give the time, positions, relative velocity and named object where their meaning is supported, and `None` otherwise. |
+| `ground_sync::TurretSample` | Current angles (`angles_degrees`) and commanded angles (`fine_angles_degrees`) of one turret, relative to its mount. |
 | `results::PlayerResult` | One results row with typed account ID, team and counters. Absent or differently typed keys are `None`. |
 
 ## CLI coverage accounting

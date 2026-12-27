@@ -106,6 +106,20 @@ u8, u8, bit → [12 bytes], then bit *c*: set → 12 bytes + 3 × i16 (× 4000/3
 clear → 12 bytes + 12 bytes. Then u32, bit, bit, bit → [u8 (÷ 255)], bit,
 bit *h*, bit, [*h*: u8], bit → [u32]. C.
 
+The following meanings are supported by replay in the extended sample, in type 2
+and in the shared `0xF074` records:
+
+| Field | Meaning |
+|---|---|
+| first optional 12 bytes | 3 × f32, world position at the carrier, 2 to 3 m above its origin |
+| 12 bytes with *c* set | 3 × f32, world position of the target. Fresh targets lie a median 13 to 16 m from the aircraft or player's tank that they name (1 m for tanks in client recordings of `0x18C37`), 5 m from a tank without an owner and 217 m from a ship (44 targets), with long tails |
+| 3 × i16 with *c* set | world velocity of the target relative to the carrier, m/s. Observed for aircraft: median 2 to 5 m/s off, against 336 to 371 m/s without the carrier's own velocity |
+| u32 | f32, packet clock seconds of the measurement. A record can repeat it for minutes |
+| optional last u32 | the object: a unit index if the upper half is `0xFFFF`, otherwise an ECS ID. Most records name none |
+
+With *c* clear the first vector is not a position, and neither vector is identified.
+The records state what a sensor or sight holds, not what a player aims at.
+
 ### Length block: pre-launch guidance locks
 
 **C** for framing, slots 0–5, and tags 0, 2, 3, 5 and 6. **St** for tags 1, 4
@@ -185,7 +199,8 @@ these blocks use the non-compact form.
 ## Open
 
 - Semantics of the lead fields, flag block, remaining control nibbles,
-  engine-state bytes (distinct from `0xD047` RPM), sensor and target fields, the
+  engine-state bytes (distinct from `0xD047` RPM), sensor fields, the other target
+  fields and the source codes, the
   i16 pair, and individual guidance-lock flags and optional bytes.
 - Unobserved guidance-lock slots 6–8 (slots 3–5 are confirmed in MPI `0xF074`,
   see [MPI](mpi.md)) and static-only guidance-lock tags 1, 4 and 7.

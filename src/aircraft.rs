@@ -21,6 +21,7 @@
 //! ```
 
 use crate::bits::{BitBlock, BitError, BitReader};
+use crate::ecs::EntityId;
 use crate::error::{Error, Result};
 use crate::spatial::Euler;
 use crate::version::{FORMAT_18C2D, FORMAT_18C37};
@@ -80,6 +81,11 @@ fn zigzag(r: &mut BitReader<'_>) -> Result<i32, BitError> {
 
 fn i16_le(r: &mut BitReader<'_>) -> Result<i16, BitError> {
     Ok(r.u16_le()? as i16)
+}
+
+fn point(bytes: &[u8; 12]) -> [f32; 3] {
+    let (words, _) = bytes.as_chunks();
+    std::array::from_fn(|i| f32::from_le_bytes(words[i]))
 }
 
 fn array<const N: usize>(r: &mut BitReader<'_>) -> Result<[u8; N], BitError> {
@@ -890,17 +896,23 @@ impl<'a> Targets<'a> {
     }
 }
 
+/// A target of the carrier's sensors or sights. The accessors give the fields
+/// whose meaning is supported by replay observations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
+    /// Two codes for the origin of the track. Their values are not named.
     pub bytes: [u8; 2],
+    /// See [`Self::origin`].
     pub block_a: Option<[u8; 12]>,
     pub mode: TargetMode,
+    /// See [`Self::measured_seconds`].
     pub word: u32,
     pub bits_a: [bool; 2],
     /// The game scales by 1/255.
     pub byte_a: Option<u8>,
     pub bits_b: [bool; 2],
     pub byte_b: Option<u8>,
+    /// See [`Self::object`].
     pub word_b: Option<u32>,
     /// Optional varint of up to three bytes, truncated to 16 bits (`0x18C37` only).
     pub tail_var_u16: Option<u16>,
@@ -908,16 +920,66 @@ pub struct Target {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetMode {
-    /// Flag set: 12 bytes and three `i16`.
+    /// Flag set: 12 bytes and three `i16`. See [`Target::position`] and
+    /// [`Target::relative_velocity`].
     Compact { block: [u8; 12], vector: [i16; 3] },
-    /// Flag clear: two 12-byte blocks.
+    /// Flag clear: two 12-byte blocks. The first is not a position. The meaning
+    /// of both is unknown.
     Full {
         block_a: [u8; 12],
         block_b: [u8; 12],
     },
 }
 
+/// What a [`Target`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetObject {
+    /// An index in the unit table. It carries no generation, so a repeated
+    /// record can name an index that another unit has since taken.
+    Unit(u16),
+    Entity(EntityId),
+}
+
 impl Target {
+    /// Packet clock seconds of the measurement. It can be minutes old in a
+    /// record that repeats it.
+    pub fn measured_seconds(&self) -> f32 {
+        f32::from_bits(self.word)
+    }
+
+    /// World metres. `None` in the full form, whose vectors are not identified.
+    pub fn position(&self) -> Option<[f32; 3]> {
+        match &self.mode {
+            TargetMode::Compact { block, .. } => Some(point(block)),
+            TargetMode::Full { .. } => None,
+        }
+    }
+
+    /// World m/s relative to the carrier. Observed for aircraft. Other carriers
+    /// are too slow to tell. `None` in the full form.
+    pub fn relative_velocity(&self) -> Option<[f32; 3]> {
+        match self.mode {
+            TargetMode::Compact { vector, .. } => {
+                Some(vector.map(|v| f32::from(v.max(-32_767)) * (4000.0 / 32_767.0)))
+            }
+            TargetMode::Full { .. } => None,
+        }
+    }
+
+    /// World metres. At the carrier for a fresh measurement.
+    pub fn origin(&self) -> Option<[f32; 3]> {
+        self.block_a.as_ref().map(point)
+    }
+
+    /// The tracked object, if the record names one. Most do not.
+    pub fn object(&self) -> Option<TargetObject> {
+        let word = self.word_b?;
+        Some(match (word >> 16) as u16 {
+            0xffff => TargetObject::Unit(word as u16),
+            _ => TargetObject::Entity(EntityId(word)),
+        })
+    }
+
     fn read(r: &mut BitReader<'_>, v18c37: bool) -> Result<Self> {
         let t = "truncated target";
         let bytes = array(r).ctx(t)?;
@@ -1388,6 +1450,63 @@ mod tests {
     }
 
     #[test]
+    fn target_accessors_give_only_established_fields() {
+        let bytes = |p: [f32; 3]| -> [u8; 12] {
+            let words = p.map(f32::to_le_bytes);
+            words.as_flattened().try_into().unwrap()
+        };
+        let compact = Target {
+            bytes: [1, 2],
+            block_a: Some(bytes([1.0, 2.0, 3.0])),
+            mode: TargetMode::Compact {
+                block: bytes([-4.0, 5.0, 6.5]),
+                vector: [32_767, 0, i16::MIN],
+            },
+            word: 61.5f32.to_bits(),
+            bits_a: [false; 2],
+            byte_a: None,
+            bits_b: [false; 2],
+            byte_b: None,
+            word_b: Some(0xffff_0012),
+            tail_var_u16: None,
+        };
+        assert_eq!(compact.measured_seconds(), 61.5);
+        assert_eq!(compact.origin(), Some([1.0, 2.0, 3.0]));
+        assert_eq!(compact.position(), Some([-4.0, 5.0, 6.5]));
+        let velocity = compact.relative_velocity().unwrap();
+        assert!((velocity[0] - 4000.0).abs() < 1e-3 && velocity[1] == 0.0);
+        assert_eq!(velocity[2], -velocity[0]);
+        assert_eq!(compact.object(), Some(TargetObject::Unit(0x12)));
+
+        // Any other upper half is part of an entity ID.
+        let named = |word| Target {
+            word_b: Some(word),
+            ..compact
+        };
+        let entity = |word| Some(TargetObject::Entity(EntityId(word)));
+        for word in [0x8001_0004, 0xfffe_0004, 0x0000_ffff] {
+            assert_eq!(named(word).object(), entity(word));
+        }
+
+        let full = Target {
+            mode: TargetMode::Full {
+                block_a: [0; 12],
+                block_b: [0; 12],
+            },
+            word_b: None,
+            ..compact
+        };
+        assert_eq!((full.position(), full.relative_velocity()), (None, None));
+        assert_eq!(full.origin(), Some([1.0, 2.0, 3.0]));
+        assert_eq!(full.object(), None);
+        let without = Target {
+            block_a: None,
+            ..full
+        };
+        assert_eq!(without.origin(), None);
+    }
+
+    #[test]
     fn decodes_full_fixture() {
         let p = payload();
         let mut units = decode(&p);
@@ -1461,6 +1580,7 @@ mod tests {
             (t[0].bits_b, t[0].byte_b, t[0].word_b),
             ([false, true], Some(3), Some(4))
         );
+        assert_eq!(t[0].object(), Some(TargetObject::Entity(EntityId(4))));
         assert_eq!(b.i16_pair, Some([-1, 2]));
         let seek = b.length_block.unwrap();
         assert_eq!(seek.len, 5);
