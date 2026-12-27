@@ -320,7 +320,8 @@ pub struct HitData<'a> {
     /// List 8.
     pub list_a0: ListA0<'a>,
     pub i32_94: i32,
-    /// Turret index in the ship-offender lookup (-1 when unset).
+    /// Turret index in the ship-offender lookup (-1 when unset). Its meaning for
+    /// aircraft is unknown.
     pub offender_turret_index: i32,
     pub u8_00: u8,
     pub flag_19e: bool,
@@ -329,7 +330,8 @@ pub struct HitData<'a> {
     /// R (`0xF0C2`): within 1.2 cm (median) of the victim's latest unit-sync position.
     pub victim_position: [f32; 3],
     /// R (`0xF0C2`): within 0.43 m (median) of the latest unit-sync position of
-    /// [`HitCamera::offender_unit`].
+    /// [`HitCamera::offender_unit`]. For aircraft and ships, a place from before the
+    /// hit.
     pub offender_position: [f32; 3],
     pub crew_alive_count: u16,
     pub crew_alive_min: u16,

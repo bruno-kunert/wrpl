@@ -1138,7 +1138,8 @@ impl ShellVisualExplosion {
 /// uses in `docs/format/ecs.md` are unknown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpawnBullet {
-    /// 1 bit each.
+    /// 1 bit each. The third marks bullets that begin far from the unit, such as
+    /// artillery (replay observation).
     pub flags_00: [bool; 3],
     /// Version byte of the shooting unit.
     pub unit_version: u8,
@@ -1156,9 +1157,9 @@ pub struct SpawnBullet {
     pub var_10: u32,
     /// Zigzag var32: unit id of the shooter.
     pub unit: i32,
-    /// 3 × f32 (96 raw bits).
+    /// 3 × f32 (96 raw bits): start position, world metres.
     pub point3_18: [f32; 3],
-    /// 3 × f32 (96 raw bits).
+    /// 3 × f32 (96 raw bits): start velocity, world m/s.
     pub point3_24: [f32; 3],
     /// 32 raw bits as f32.
     pub f32_30: f32,

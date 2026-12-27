@@ -628,7 +628,7 @@ Fields in wire order:
 | `u16_06`, `u16_08` | 16 raw bits each, little-endian | `u16_06` is a float argument; `u16_08` is multiplied by a factor |
 | `var_0c`, `var_10` | var32 each | `var_0c` is multiplied by a factor |
 | `unit_14` | zigzag var32 | looked up as a unit id |
-| `point3_18`, `point3_24` | 3 × f32 each | H: position and velocity |
+| `point3_18`, `point3_24` | 3 × f32 each | C: start position and velocity in world axes ([evidence](weapons.md#launch-and-projectile-creation)) |
 | `f32_30` | f32 | unknown |
 | `index_34` | var32 | 0 = no handle; else 1 + flat index of a bucketed handle (bucket *b* holds `0x80 << b` entries; handle = `b << 27` + index); the reader may also set bit 31 from local state; R: a props id announced earlier by `GlobalPropsRegistryDiff` (all 3,017) |
 | `kind_38` | 8 raw bits | valid kinds 0–3 |
@@ -646,7 +646,10 @@ Replay observations (R, 144 files):
 - All floats are finite. The maximum |`point3_18`| component is 14,536, and
   |`point3_24`| is 225–1,768.
 - `unit_14` is 20–196, and `index_34` is never 0.
-- The three `flags_00` bits are set 0, 0 and 1,050 times.
+- The three `flags_00` bits are set 0, 0 and 1,050 times. The third marks bullets that
+  begin kilometres from the unit, as artillery does.
+- One shot can have several messages with equal position and velocity and different
+  `index_34`, for example for the parts of a fin-stabilised round.
 - 156 files: 3,580 messages.
 
 Field meanings beyond the uses above are unknown.
@@ -893,7 +896,10 @@ In the table and list below, "bit → X" means a presence bit followed by X when
 | 7 | nothing | St |
 | ≥ 8 | unknown tag; keep the stream raw | ? |
 
-- target: bit. If 1: 3 × (3 × f32), then bit → u8.
+- target: bit. If 1: 3 × (3 × f32), then bit → u8. In `0xF11A` the first vector is a
+  world position and the second its velocity (R): the guidance's estimate of its target.
+  The third vector and the byte are unknown. The estimate names no entity and can be far
+  from every unit.
 - common seeker: compact bit, then the raw form (2 + 3 + 3 f32) or the compact form
   (8 × i16 scaled by π, π, 1, 1, 1, 15, 15, 15 / 32767).
 - optical seeker: common seeker, 8 bytes, value (±10), bit → 3 × f32, var32, then value

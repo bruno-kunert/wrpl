@@ -778,9 +778,14 @@ pub struct DamageVisuals<'a> {
     stream: BitBlock<'a>,
 }
 
-/// A visual update for one globally numbered damage-model part.
+/// A visual update for one node of the vehicle's collision model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageVisual {
+    /// See [`Self::collision_node`].
+    #[deprecated(
+        since = "0.2.1",
+        note = "the value is no global part ID, use `collision_node()`"
+    )]
     pub global_part_id: u16,
     /// Packed direction: the same 24-bit unit-vector codec as `0xF144`.
     pub direction_raw: u32,
@@ -788,6 +793,7 @@ pub struct DamageVisual {
     pub scalar: f32,
 }
 
+#[allow(deprecated)]
 impl DamageVisual {
     fn read(r: &mut BitReader<'_>) -> std::result::Result<Self, BitError> {
         Ok(Self {
@@ -795,6 +801,13 @@ impl DamageVisual {
             direction_raw: r.uint_bits(24)?,
             scalar: read_qfloat(r, Q_UNSIGNED_COMPACT)?,
         })
+    }
+
+    /// Index of a node in the collision model of the vehicle. It is neither the
+    /// local nor the global ID of a damage-model part. Finding the part needs
+    /// the vehicle's model.
+    pub fn collision_node(self) -> u16 {
+        self.global_part_id
     }
 
     /// Unit vector expanded from the encoded direction.
@@ -909,13 +922,13 @@ mod tests {
         let m = DamageVisuals::parse(&body).unwrap();
         let mut events = m.events();
         assert_eq!(
-            events.next().map(|e| (e.global_part_id, e.scalar)),
+            events.next().map(|e| (e.collision_node(), e.scalar)),
             Some((1, 1.0))
         );
         assert_eq!(
             events
                 .next()
-                .map(|e| (e.global_part_id, e.direction_raw, e.scalar)),
+                .map(|e| (e.collision_node(), e.direction_raw, e.scalar)),
             Some((320, 0x56_3412, 2.0))
         );
         assert!(events.next().is_none());

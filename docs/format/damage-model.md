@@ -163,7 +163,7 @@ describe the same instant even when replay timestamps coincide.
 **St.** The bit-counted stream is a concatenation of records until its declared
 end, with no count, sentinel or between-record alignment:
 
-1. `var_u16 global_part_id` (at most three unsigned LEB128 bytes).
+1. `var_u16 collision_node` (at most three unsigned LEB128 bytes), see below.
 2. Three bytes of the 24-bit unit-vector codec shared with `0xF144`. The
    producer normalizes its input and uses `(0, 1, 0)` when its squared length is
    zero. The coordinate frame is not established.
@@ -174,14 +174,20 @@ end, with no count, sentinel or between-record alignment:
    reader's alternate `u8 × (-1 / 255)` branch, not seen from this producer.
    The meaning of the effect scalar is not established.
 
-Playback resolves global ids through the model's part mapping before applying
-visual updates. Model data is not needed to decode the ids.
+**C.** The first field is a node index of the vehicle's collision model, not a global
+part ID, as this chapter stated before. The 2.63.0.9 receiver bounds it by the
+length of a per-model table and reads the visual part from that table. In
+recordings of 2.63 all 9,105 values are below the node count of their model. In
+recordings of 2.61, compared with models of 2.63.0.47, 15,036 of 15,037 are. Of
+3,564 values beside a hit in 2.63, 715 name a lowered part as a node, 167 would as a local
+index and 1 would as a global ID. Finding the part needs the model. Decoding the
+field does not.
 
 **R.** All 340 / 519 category-17 messages consume exactly (1 135 / 1 418
-records, up to 52 per packet). No global part id repeats within a batch. 190 /
+records, up to 52 per packet). No node repeats within a batch. 190 /
 270 messages have a same-recipient, same-part-file `0xF0CB` at the same
 timestamp, and 249 / 380 have one within 125 ms. This corroborates recipient
-identity, not a mapping from the global id to a compact slot.
+identity, not a mapping from the node to a compact slot.
 
 ## Cross-packet consistency
 

@@ -550,8 +550,8 @@ pub struct Motion<'a> {
     pub position: Position,
     /// i16-packed (standard layout) or f32 (`flag_g` layout).
     pub velocity: Velocity,
-    /// Three signed angular scalars (`π/127` per code). Axes and frame are
-    /// unresolved, and they are not established as body angular velocity.
+    /// Angular velocity about the body axes x, y and z, right-hand rule, about
+    /// `π/127` rad/s per code. Supported by the rotation between samples.
     pub angular_raw: [i8; 3],
     /// Optional signed movement/model channels, from the native V branch.
     pub block_v: Option<DriveSample>,
@@ -681,21 +681,29 @@ impl WeaponSlot {
     }
 }
 
-/// Two hull-relative yaw/elevation pairs: fine (i16) and coarse (i8).
+/// The current (i8) and commanded (i16) yaw and elevation of one turret. They are
+/// relative to the mount of the slot, which the message does not name. For slot 0
+/// of tanks it is the hull.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurretSample {
-    /// Finer angle pair for the receiver's turret smoothing state.
+    /// Commanded angles. See [`Self::fine_angles_degrees`].
     pub fine_angles_raw: [i16; 2],
+    /// Current angles. See [`Self::angles_degrees`].
     pub angles_raw: [i8; 2],
     /// Signed radian scalar with unknown axis or role.
     pub extra_angle_raw: Option<i16>,
 }
 
 impl TurretSample {
+    /// Where the turret points, truncated towards zero in steps of 180/127
+    /// degrees.
     pub fn angles_degrees(self) -> [f32; 2] {
         self.angles_raw.map(|word| signed_i8(word, 180.0))
     }
 
+    /// Where the turret is being driven to. "Fine" names the resolution of the
+    /// wire form only: this is not a more exact [`Self::angles_degrees`]. The two
+    /// differ while the turret turns.
     pub fn fine_angles_degrees(self) -> [f32; 2] {
         self.fine_angles_raw
             .map(|word| (f64::from(word.max(-32767)) * (180.0 / 32767.0)) as f32)
