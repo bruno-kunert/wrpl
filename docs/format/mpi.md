@@ -1104,7 +1104,7 @@ All `IdFields` containers use the standard streaming container, ending byte-alig
   `6` `Point3`, `7` `f32`, `8` `bool`, `9` `DataBlock` (`StorageBlk`, aligned to `origin = 0`) (C).
 
 **Class 10, `MissionArea`:**
-- Container 0: `1` `String` (area name), `2` `var_u16` (area id), `3` `u8` (area type, `4` = polygon),
+- Container 0: `1` `String` (area name), `2` `var_u16` (area id), `3` `u8` (area type: `0` sphere, `1` box, `2` cylinder; St, not observed: `3` point, `4` polygon; [scale](environment.md#capture-zones-and-bombing-zones)),
   `4` `u16` LE, `5` `Matrix`, `6` `u16` LE (object id) (C), and `7` `f32`, `8` `Point3List` (when
   `type == 4`) (St, not observed).
 
@@ -1207,8 +1207,8 @@ three i16 Euler angles (heading, attitude, bank), and the G quaternion is `(x, y
 ([spatial](spatial.md)). Outer slot bytes are a nibble pair and two LE f32s before the counted
 u16 list. In the separate unit-state slot, the Z-gated scalars are two i16 at `180/32767`, two
 i8 at `180/127`, and optional i16 at `π/32767`. A reader can expose the validated Z-gated
-turret samples while preserving the raw slot range. See [vehicles](vehicles.md) for coarse
-angles, fine smoothing angles and applicability.
+turret samples while preserving the raw slot range. See [vehicles](vehicles.md) for
+current angles, commanded angles and applicability.
 
 **Per-unit guidance-lock length blocks.** The outer bit identifies the weapon-controller
 branch. When both that bit and the lock-presence bit are set, the same 9-slot pre-launch
@@ -1289,23 +1289,23 @@ codec, and the delta history is unchanged. Three boundaries change:
 Both `0x18C37` builds consumed all 1,567 full states and 1,826,188 delta-resolved states with
 this layout.
 
-## Unit pose message (categories 0 and 1, `0xF0CC`)
+## Camera of the controlling client (categories 0 and 1, `0xF0CC`)
 
 The observed field-masked container uses mask `0xFE` and seven fields (C).
 
 | field | encoding | use in apply | observed | conf |
 |---|---|---|---|---|
-| 1 | 16 bytes = 4 × f32 | normalized, converted as a rotation quaternion `(x, y, z, w)` | norm 1 ± 1e-7; not the recipient's body rotation (median 90.7° away) | St + R |
-| 2 | 3 × f32 | position; when field 6 is set, rebased: minus the recipient's stored translation, plus the translation of the field-7 object | magnitude p50 16 m, max 3 392 m | St |
-| 3 | 3 × f32 | passed | unit length; median 7.7° from field 1's `+z` axis ([spatial](spatial.md)) | R |
-| 4 | u16 | stored as i16, passed | 31 values, 0 in 59 % | ? |
-| 5 | f32 | clamped to [0.01, 100] | p50 1.065 | ? |
+| 1 | 16 bytes = 4 × f32 | camera orientation, normalized quaternion `(x, y, z, w)`, forward axis `+z` | norm 1 ± 1e-7; not the recipient's body rotation (median 90.7° away) | St + R |
+| 2 | 3 × f32 | camera offset from the unit; when field 6 is set, rebased: minus the recipient's stored translation, plus the translation of the field-7 object | magnitude p50 16 m, max 3 392 m | St |
+| 3 | 3 × f32 | the client's aim, passed | unit length; median 7.7° from field 1's `+z` axis ([spatial](spatial.md)) | R |
+| 4 | u16 | camera index, stored as i16, passed | 31 values, 0 in 59 % | St |
+| 5 | f32 | zoom, clamped to [0.01, 100] | p50 1.065 | St |
 | 6 | 1 bit | request translation rebasing onto the resolved field-7 object | set in 1 613 | St |
 | 7 | server entity id | object lookup | 16 bits ×674 014, 24 bits ×606 | C |
 
-Other field indices stay raw. The pose's gameplay meaning is unknown. Static evidence also permits routing categories 2 (unit type 7), 9, 10 and 23 to this layout. Only categories 0 and 1 are replay-supported here.
+Other field indices stay raw. The message is the camera of the client that controls the recipient, which the server passes on (St + R). Only server recordings of the extended sample contain it, about every 0.1 s for a controlled unit. The aim is not the direction of a barrel: it is a median 1.5° from the commanded direction of a tank's main turret, with a 90th percentile of 18°. It does not name a target. The camera list behind field 4 depends on the version. Static evidence also permits routing categories 2 (unit type 7), 9, 10 and 23 to this layout. Only categories 0 and 1 are replay-supported here.
 See [vehicle frames](vehicles.md) for
-evidence against interpreting the unbound position as the recipient's world position.
+evidence against interpreting the unattached offset as the recipient's world position.
 
 **Format `0x18C37` (C).** All seven fields are unchanged. The `0x18C2D` layout consumed
 327,119 category-0 and 101,945 category-1 messages of the initial sample exactly, with
@@ -1317,13 +1317,15 @@ Field-masked container with writer mask `0x1E` and four 32-bit fields. Fields 1�
 
 | field | encoding | evidence | observed | conf |
 |---|---|---|---|---|
-| 1 | u32 | index into the unit's per-gun arrays | 0–3 | St |
-| 2 | f32, degrees | `atan2 × 57.2958`; not normalized before sending | −342 … 276, p1/p99 ±150 | St |
-| 3 | f32, degrees | `atan2 × 57.2958` | −35 … 85 | St |
+| 1 | u32 | turret index | 0–3 | C |
+| 2 | f32, degrees | commanded yaw, `atan2 × 57.2958`; not normalized before sending | −342 … 276, p1/p99 ±150 | C |
+| 3 | f32, degrees | commanded elevation, `atan2 × 57.2958` | −35 … 85 | C |
 | 4 | f32 | argument; 0; not used by apply | −1.0 ×24 470, else mostly small negatives | ? |
 
-Which axis fields 2 and 3 describe (the ranges suggest horizontal and vertical) and the
-meaning of field 4 are not established. Other field indices are skipped by size and kept raw.
+Fields 2 and 3 repeat the commanded (i16) pair that `0xF074` carries for the same
+turret slot. In the extended sample they differ by a median 0.002° in 3.3 million
+messages, with a long unexplained tail: the 90th percentile reaches 1.2° in yaw and
+3.4° in elevation. The meaning of field 4 is not established. Other field indices are skipped by size and kept raw.
 
 **Format `0x18C37` (C on category 1).** All four 32-bit fields are unchanged. All 348,208
 bodies in the initial sample consumed exactly, and 38,789 turret words were 16 or higher. Preserve
@@ -1396,7 +1398,7 @@ bit-packed sequentially with no alignment padding:
 | 6 | `list_78` | `var_u16` | `part_id: zz_i16`, `vec_00: [qfloat(Q6); 3]`, `f0c: qfloat(Q3)` | `part_id` = unit-local damage-part index (C); other fields ? |
 | 7 | `list_48` | `var_u16` | `flag_00: bit`, `u16_04: var_u16`, `vec_10: [f32; 3]`, `flag_02: bit`, `dir_1c: dir24`; if `!flag_00`: `f08/f0c: qfloat(Q5)`, `extra.flag_01: bit`; then `while bit == 1`: `f04: qfloat(Q2)`, `dir_08: dir24`, then `while bit == 1`: `part_id: zz_i16`, `f08: qfloat(Q4)`, `flag_00: bit`, `flag_01: bit` | nested `part_id` = unit-local damage-part index; outer/middle structure consistent with fragment bursts and rays (H); `extra.flag_01` always 0 (R), set state unobserved (St); other meanings ? |
 | 8 | `list_a0` | `var_u16` | `u8_00: u8`, `i32_04: zz_i32`, `i32_08: zz_i32` | meaning ? (3 entries across 156 files, all `u8_00 = 1`) |
-| 9 | tail scalars | always | `i32_94`, `offender_turret_index` (`var_u16 − 1`), `u8_00: u8`, `flag_19e: bit`, `buoyancy: u8`, `has_breach: bit`, `victim_position: [f32; 3]`, `offender_position: [f32; 3]`, `crew_alive_count: var_u16`, `crew_alive_min: var_u16` | Turret index in ship-offender lookup; `buoyancy` (0–100, scaled by 0.01), `has_breach`, `crew_alive_count`, `crew_alive_min`: C; recipient and offender world positions (R: median 0.012 m / 0.43 m from unit sync); others ? |
+| 9 | tail scalars | always | `i32_94`, `offender_turret_index` (`var_u16 − 1`), `u8_00: u8`, `flag_19e: bit`, `buoyancy: u8`, `has_breach: bit`, `victim_position: [f32; 3]`, `offender_position: [f32; 3]`, `crew_alive_count: var_u16`, `crew_alive_min: var_u16` | Turret index in ship-offender lookup, always 0 where the projectile is an entity, also for flares of aircraft, whose meaning is unknown (R); `buoyancy` (0–100, scaled by 0.01), `has_breach`, `crew_alive_count`, `crew_alive_min`: C; recipient and offender world positions (R: median 0.012 m / 0.43 m from unit sync; for aircraft and ships the offender's place is one from before the hit); others ? |
 | 10 | `aggregate_hp` | 1 bit (`has_118`) | if 1: pre-hit and post-hit `var_u16` HP words | Static-only, absent in all 5 865 samples. The viewer scales by `1/65535` against model-selected full HP; the post-hit getter can return zero for an invalid selector. |
 | 11 | `ship_health` | 1 bit (`has_ship_hp`) | if 1: `engine_health`, `torpedo_tubes_health`, `artillery_health`, `rudders_health` (4 × `u8`), `n: u8`, `n` × (`var_u16 − 1`) global part numbers | static-only (St; field names; absent in all 5 865 observed messages) |
 | 12 | tail vectors and crew bits | always | `vec_184`, `vec_190` (`[f32; 3]`), `flag_19c`, `flag_19d` (bits), `vec_88` (`[f32; 3]`), `f32_d4`, `f32_d8` (`qfloat(Q7)`), `crew_bits: BitArray`, `victim_orientation`, `offender_orientation` (`euler32`; R: median 0.087° / 0.24° from unit sync) | `crew_bits` length equals the member count of the victim's reflected crew layout in 5 609 / 5 609 messages with crew layout (R; 0 bits on 256 messages without); `flag_19d` always 0 (R), set state unobserved (St); other meanings ? |
@@ -1748,7 +1750,7 @@ MSB-first bit stream with no inter-field alignment:
 | ≥ 0 | `piercing_shift` | `f32` LE | `"piercingShift"` | C |
 | ≥ 0 | `seed` | `u32` LE | `"seed"` | C |
 | ≥ 0 | `stability` | 5 × `f32` LE | `"stability"` sub-block: `omega`, `rotationAngle`, `precessionAngle`, `stability`, `reduction` | C |
-| ≥ 0 | `turret_pos` | `u8` count + count × (`2 × f32` LE) | `"turretPos"`: hull-relative yaw (heading sense) and elevation in degrees (R, [spatial](spatial.md)) | C (layout) / R (frame) |
+| ≥ 0 | `turret_pos` | `u8` count + count × (`2 × f32` LE) | `"turretPos"`: yaw (heading sense) and elevation in degrees relative to the turret's mount (R for the first turret of tanks, whose mount is the hull, [spatial](spatial.md)) | C (layout) / R (frame) |
 | ≥ 1 | `parts` | `var_u16` count + per-part entry | `changed` bit: if clear, both values are `0xFFFF`. If set, read `is_zero`: if set, both values are zero; otherwise read `has_hp` (if set, first HP is next `u16` LE; otherwise `0xFFFF`) and `has_grade` (if set, second HP is the next `u8` grade `0..=15` shifted left by 12; otherwise it equals the first HP). | C |
 | ≥ 2 | `just_explosion` | bit | `"justExplosion"` | C |
 | ≥ 3 | `support_gun` | bit | `"supportGun"` | C |

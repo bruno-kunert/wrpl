@@ -30,7 +30,7 @@ The native initializer registers weapon instances from their configuration and a
 | Index in trigger | Creation ordinal within one trigger | Index component of the weapon key, field 2 of `0xD046` and `0xF09F`. Supported by indexed native lookup. |
 | Weapon number | Registration ordinal | Some `0xF0BD` senders (field 1), `0xF0B1` field 1, `0xF01A` field 2 (−1 = all weapons of the trigger), and lock `weapon_number`. Supported by the native emitters and lock lookup. |
 | Weapon-list position | Index in a list sorted by trigger, preserving creation order within a trigger | Category-25 `weaponNo` and ground rearm `0xF0BD` field 1. Supported by the native list and sender. |
-| Turret | Index into the controller's turret list | `0xD020` and `0xD041` field 1, `0xF052`/`0xF070` field 2, `dummyVarForWeaponCooldown` index, and `0xF074` slot position. Confirmed by native indexing and agreement of nearby `0xD020` and `0xF074` angles, and of cooldown-bank and turret-slot counts. |
+| Turret | Index into the controller's turret list | `0xD020` and `0xD041` field 1, `0xF052`/`0xF070` field 2, `dummyVarForWeaponCooldown` index, and `0xF074` slot position. Confirmed by native indexing and agreement of nearby `0xD020` and `0xF074` angles, and of cooldown-bank and turret-slot counts. A weapon belongs to one turret in all 2,878 weapons whose hits name both. |
 
 Both `0xF0BD` and `0xF0B1` native readers index the trigger-sorted list. The firing and aircraft rearm writers send the registration ordinal. The ground rearm writer sends the sorted list position in `0xF0BD`. The positions and numbers can differ for out-of-trigger-order registration. A selector alone does not establish a universal weapon identity.
 
@@ -80,7 +80,7 @@ The native launch writer and projectile construction writer copy related fields 
 | `tube` | Launcher-tube index, `0xFF` when unused | Supported, only `0xFF` observed |
 | `weapon` | `WeaponKey`, same as projectile `weapon` | Confirmed |
 | `cooldown_scale` | Per-shot reload multiplier (1.0 nominal) | Meaning supported, equality with projectile field confirmed |
-| `launch_time` | Launch simulation time in seconds | Confirmed. Observed projectile creation time is one 48 Hz step later, or two steps for mines |
+| `launch_time` | Launch simulation time in seconds | Confirmed. Observed projectile creation time is usually one 48 Hz step later, 0 steps for torpedoes and other weapons of ships, and 2 for mines and some bombs of ships. Unit, `weapon` and `launch_time` together are unique in all 47,258 messages of the extended sample |
 
 | Projectile descriptor field | Meaning | Evidence |
 |---|---|---|
@@ -105,7 +105,7 @@ The native launch writer and projectile construction writer copy related fields 
 | `initial_spin_phase_rad` | Initial spin phase in radians, advanced and wrapped by the native simulation | Supported, no nonzero observation |
 | Jettison remaining rounds, capacity | Two signed words. The sender caps remaining rounds at capacity and writes capacity separately, and the receiver repeats the cap. | Supported, observed remaining count zero |
 
-`SpawnBullet` carries `unit`, `unit_version` and `props` as described above. `point3_18` is often close to the referenced unit in observations, but the native reader can use another unit. The position and velocity hypotheses for `point3_18` and `point3_24` are not sufficient to name the fields or identify a launch origin in every case.
+`SpawnBullet` carries `unit`, `unit_version` and `props` as described above. **Confirmed:** `point3_18` is the start position and `point3_24` the start velocity in world axes. In 5,057 shots of tanks in the extended sample, the bullet begins about 1 m from the unit and its velocity follows the current angles of turret slot 0 within a median 1.1°. With the third flag set, the bullet begins kilometres from the unit that it names. The native reader can use another unit. The message names no weapon or turret.
 
 ## Projectile movement (`0xF11A`)
 
@@ -126,7 +126,7 @@ The native launch writer and projectile construction writer copy related fields 
 ## Explosions and angle conventions
 
 - **Confirmed `ShellVisualExplosion`:** `direction` is travel direction and `normal` is the surface normal, both using the [24-bit direction codec](spatial.md#quantization). The native writer can use zero when a normal is unavailable. Direction matches the last velocity in sampled rockets. `orientation` uses the Type-2 packed Euler layout, corroborated by the projectile's nearby movement rotation.
-- **Confirmed `0xD020`:** azimuth (heading sense) then elevation in degrees relative to the hull, like the coarse `0xF074` turret pair. Values are not normalized. `0xF052`/`0xF070` encode degrees × 64. The exact frame is unresolved. `0xF11A` angles follow the [spatial conventions](spatial.md#rotations).
+- **Confirmed `0xD020`:** azimuth (heading sense) then elevation in degrees, the [commanded pair](vehicles.md#groundship-mechanical-state-and-turret-slots) of the same `0xF074` turret slot. Values are not normalized. `0xF052`/`0xF070` encode degrees × 64. The exact frame is unresolved. `0xF11A` angles follow the [spatial conventions](spatial.md#rotations).
 
 ## Sentinels and defaults
 
@@ -150,4 +150,4 @@ Unobserved forms include `0xF11A` spin phase, motor clocks 1–3 above sender ze
 
 ## Unresolved
 
-Projectile `u8_48` and the bomb-only second-stream field `kind0_f32_818`; `SpawnBullet` vectors, scalars and flags; per-weapon state/ammo slot and countermeasure byte roles in Type 2; loadout and stowage mappings; cooldown parameter names; `vector_14`; the precise pre-launch seeker frame; additional rearm behavior; and `0xF0D6` field 3.
+Projectile `u8_48` and the bomb-only second-stream field `kind0_f32_818`; `SpawnBullet` scalars and other flags; per-weapon state/ammo slot and countermeasure byte roles in Type 2; loadout and stowage mappings; cooldown parameter names; `vector_14`; the precise pre-launch seeker frame; additional rearm behavior; and `0xF0D6` field 3.

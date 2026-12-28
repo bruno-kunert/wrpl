@@ -755,22 +755,25 @@ impl<'a> Award<'a> {
     }
 }
 
-/// Message [`id::F0CC`] on category 0 and 1 objects. Names are descriptive of the encoding, not of
-/// a gameplay meaning (see `docs/format/mpi.md`). Absent fields are `None`.
+/// Message [`id::F0CC`] on category 0 and 1 objects: the camera of the client that controls the
+/// unit, as the server passes it on. Observed in server recordings only. Supported, see
+/// `docs/format/mpi.md`. Absent fields are `None`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct F0cc {
-    /// Field 1, 4 × f32 (16 bytes copied raw). Normalized and used as a
-    /// rotation quaternion by apply (St). Norm 1 in observed recordings (R).
+    /// Field 1, 4 × f32 (16 bytes copied raw): orientation of the camera in world
+    /// axes, `(x, y, z, w)`. The camera looks along `+z`. Not the unit's body.
     pub rotation: Option<[f32; 4]>,
-    /// Field 2, 3 × f32. Not the recipient's absolute world position.
-    /// Apply can rebase it by the difference in entity translations, not by
-    /// an entity's rotation. The exact coordinate origin is unresolved.
+    /// Field 2, 3 × f32: offset of the camera from the unit in world axes, not
+    /// an absolute position. With `attached`, apply rebases it to `entity` by
+    /// the difference in translations, without a rotation.
     pub position: Option<[f32; 3]>,
-    /// Field 3, 3 × f32, unit length in observed recordings (R).
+    /// Field 3, 3 × f32: unit vector of the client's aim in world axes. It differs
+    /// from the camera's direction, and a turret follows it with a delay.
     pub direction: Option<[f32; 3]>,
-    /// Field 4, u16. Stored as i16 by apply, meaning unknown.
+    /// Field 4, u16: camera index in the client's list (St). The list depends on
+    /// the version.
     pub index: Option<u16>,
-    /// Field 5, f32. Clamped to [0.01, 100] by apply, meaning unknown.
+    /// Field 5, f32: zoom (St). Clamped to [0.01, 100] by apply.
     pub value: Option<f32>,
     /// Field 6, 1 bit: requests translation rebasing when `entity` resolves.
     pub attached: Option<bool>,
@@ -883,15 +886,17 @@ fn raw_bits(other: &[(u8, Value<'_>)]) -> u64 {
         .sum()
 }
 
-/// Message [`id::GUN_ANGLES`] on category 0 and 1 objects. Absent fields are `None` (see
+/// Message [`id::GUN_ANGLES`] on category 0 and 1 objects: the commanded angles of one turret, as in
+/// [`crate::ground_sync::TurretSample::fine_angles_degrees`]. Absent fields are `None` (see
 /// `docs/format/mpi.md`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GunAngles {
     /// Field 1, u32: turret index, the same index as the `0xF074` per-turret slot.
     pub turret: Option<u32>,
-    /// Field 2, f32: azimuth in degrees relative to the hull.
+    /// Field 2, f32: azimuth in degrees relative to the turret's mount, not
+    /// normalized.
     pub azimuth: Option<f32>,
-    /// Field 3, f32: elevation in degrees relative to the hull.
+    /// Field 3, f32: elevation in degrees relative to the turret's mount.
     pub elevation: Option<f32>,
     /// Field 4, f32. Not used by apply, meaning unknown.
     pub value: Option<f32>,

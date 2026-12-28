@@ -1,0 +1,30 @@
+# Changelog
+
+## 0.2.1
+
+No breaking changes. Decoding and CLI output are the same as in 0.2.0.
+
+### Corrected
+
+- `0xF0AB` names a node of the vehicle's collision model, not a global damage-model part. Use `DamageVisual::collision_node()`. The field `DamageVisual::global_part_id` holds the same value and is deprecated because of its wrong name.
+- The i16 turret angles in `0xF074` and the angles in `0xD020` are commanded angles, not a finer form of the current ones. `TurretSample::fine_angles_degrees` keeps its name, which refers to the resolution only.
+
+### Added
+
+- `aircraft::Target`: `measured_seconds`, `position`, `relative_velocity`, `origin` and `object`.
+
+### Specification
+
+- `0xF0CC` is the camera and aim of the controlling client.
+- Start position and velocity in `SpawnBullet`, target estimate in `0xF11A`, ground angular velocity and mission area shapes.
+- The height datum of packed ground positions is constant within a recording and can be recovered from other messages in some.
+
+## 0.2.0
+
+- Typed accessors for unit references, health and results.
+- A continuation link to a seek snapshot ends ordinary traversal.
+- Breaking: `StreamOutcome` is `non_exhaustive`.
+
+## 0.1.0
+
+First release.

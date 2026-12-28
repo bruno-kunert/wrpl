@@ -124,6 +124,9 @@ pub struct Target {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TargetVectors {
+    /// In projectile movement (`0xF11A`), the first is a world position in metres
+    /// and the second its velocity in m/s: where the guidance estimates its target
+    /// to be (supported by replay). The third is unknown. No entity is named.
     pub vectors: [[f32; 3]; 3],
     pub u8_value: Option<u8>,
 }

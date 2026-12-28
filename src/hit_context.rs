@@ -280,8 +280,12 @@ pub struct HitContextData<'a> {
     /// Raw `var_u32` wire value for the projectile/ammo `GlobalPropsRegistry` handle. Use
     /// [`Self::props_id`] to decode the bucketed handle.
     pub props_id_raw: u32,
-    /// Native `"projectileUid"` (`u32` LE).
+    /// Native `"projectileUid"` (`u32` LE). It can be the full ECS ID of a
+    /// projectile entity, whose creation then had the same `props` as
+    /// [`Self::props_id_raw`] in all observed hits. Other values match no projectile
+    /// entity and are probably numbers of gun rounds.
     pub projectile_uid: u32,
+    /// Position in the weapon list of the spawner, sorted by trigger.
     pub weapon_index: u32,
     /// Native `"bulletSetNo"` (`i32` LE, `-1` when unset).
     pub bullet_set_no: i32,
@@ -518,8 +522,9 @@ impl<'a> HitContextData<'a> {
         self.turret_count
     }
 
-    /// Streams victim `"turretPos"` `Point2` (`[f32; 2]`) pairs: degrees relative to the hull, yaw
-    /// in the heading sense then elevation (R: the first turret of ground victims points within 5°
+    /// Streams victim `"turretPos"` `Point2` (`[f32; 2]`) pairs: degrees relative to the mount of the
+    /// turret, yaw in the heading sense then elevation. For the first turret of tanks the mount is
+    /// the hull (R: the first turret of ground victims points within 5°
     /// of the offender in 64 % of hits).
     pub fn turrets(&self) -> impl ExactSizeIterator<Item = [f32; 2]> + 'a {
         let mut r = self.turrets.reader();

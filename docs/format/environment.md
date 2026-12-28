@@ -19,7 +19,9 @@ Reflection (`0xF02D`, `0xF0AA`, `0xD136`) carries changed fields or full field s
 ### Capture zones and bombing zones
 
 - **Confirmed:** capture fields 67 and 68 are signed progress and conquest-team state. In the traced capture path, team 1 decreases progress and team 2 increases it. This path converts the clamped accumulator to integer hundredths of the capture threshold, with endpoints −100 and +100. The wire value is not time or authoritative ownership. `armyNo` and `conqTeam` are separate. The native logic can copy the former into the latter when settling progress. Other logic can also produce field 67.
-- **Supported:** capturer entries use 11-bit unit indices, not player slots or ECS IDs. The capture-part coder adds a byte in hundredths and the active-capturer coder sends two per-team counts. Lists and counts were observed only empty and zero. Exact `iconIdx` meanings and a complete zone-flag dictionary are unknown.
+- **Supported:** capturer entries use 11-bit unit indices, not player slots or ECS IDs. The capture-part coder adds a byte in hundredths and the active-capturer coder sends two per-team counts. Lists and counts were observed only empty and zero. They therefore show neither who captures a zone nor that it is contested. Exact `iconIdx` meanings and a complete zone-flag dictionary are unknown. Bit 0 disables the native update of the zone (static analysis of 2.63.0.9).
+- **Observed transitions:** in the extended sample, ownership changes only through neutral. A neutral zone gets an owner at −100 or +100, and an owned one becomes neutral near ±95 for the other side. `conqTeam` is 0 while the progress stands still or falls back.
+- **Area shapes (static analysis of 2.63.0.9):** the type in `MissionArea` field 3 is 0 sphere, 1 box, 2 cylinder, 3 point and 4 polygon. The extended sample contains types 0 to 2 only. The first three columns of the matrix are the diameters of a sphere, the full edges of a box and the radii of a cylinder. The last column is the centre. The game's test of a unit's place is horizontal.
 - **Confirmed:** bombing zones reuse field 67 for a binary32 integrity fraction, not signed progress. Observed values are finite and in `[0, 1]`. `0xD039` also identifies `ExitZone`. `RearmZone` and `PickupZone` branches are supported statically. A 32-bit bombing-zone ECS state-change event and mission field 7 (`BombingKillStreakEvent`) are separate from integrity. The event/list state and individual mode flag meanings are unresolved.
 
 ### Respawn bases and airfields
@@ -29,9 +31,9 @@ Reflection (`0xF02D`, `0xF0AA`, `0xD136`) carries changed fields or full field s
 
 ### Tickets, objective states and timers
 
-- **Confirmed:** category-15 `tickets` is the team ticket counter. `score`, `roundScore` and `spawnScore` are different counters. There is no universal ticket-to-kill conversion or strictly decreasing rule. Slot 0 and order cooldowns were observed at zero. Cooldown units and nonzero behavior remain unverified.
+- **Confirmed:** category-15 `tickets` is the team ticket counter. `score`, `roundScore` and `spawnScore` are different counters. There is no universal ticket-to-kill conversion. After the initial value, all 26,735 changes in the extended sample are decreases, some of them from thousands to 0. The value is 0 before the match starts and then usually the header's score limit. Slot 0 and order cooldowns were observed at zero. Cooldown units and nonzero behavior remain unverified.
 - **Confirmed:** objective category-8 field 4 is a seconds countdown, not a packet timestamp. Observed steps are one second. The native objective limit accepts up to `32767`, and `0xFFFF` is the unset word. Preserve the word as sent. Mission `0x5804` field 6 is an independent seconds countdown. Its traced multiplayer producer decrements it by five seconds at a time and saturates at zero. Replay cadence agrees.
-- **Objective status:** 1 is active and observed in reflection. Static evidence supports 0 (reset), 2 (complete) and 3 (failed). Other signed codes remain raw. This field is not a match outcome.
+- **Objective status:** 0 is reset, 1 active, 2 complete and 3 failed. The extended sample has transitions to 0, 2 and 3 (42, 24 and 19). Other signed codes remain raw. This field is not a match outcome.
 - **Supported replica/reflection relationship:** `0xD039` class 12 field 1 stores only the low eight bits of the category-8 object index, while reflection carries eleven. Equal low bytes are not sufficient to establish identity. Field 4 is the authored objective name, independent of the index. Replica field 5 is the *configured* time-limit word, not current `timeLeft`. Other mappings below come from the corresponding static writers and registrations. Field numbers do not carry across forms.
 
   | Replica field | Reflected property |
@@ -44,7 +46,7 @@ Reflection (`0xF02D`, `0xF0AA`, `0xD136`) carries changed fields or full field s
   | 15 | `timeToSwitchTarget` |
   | 17 | `customTimerValue` |
 
-- **Supported target context:** `targetPos` is three f32 world coordinates in X/Y-up/Z order. `starterPlayerId` is a u8 player slot. `targetPlayerId` is a separate u8 target field. The slot interpretation is supported by its registration but not a non-sentinel lookup. Both initialize to `0xFF`, not an account ID, and no populated value was observed. `timeToSwitchTarget`, `customTimerValue` and `extendedEnding` have only default observations.
+- **Supported target context:** `targetPos` is three f32 world coordinates in X/Y-up/Z order. `starterPlayerId` is a u8 player slot. `targetPlayerId` is a separate u8 target field. The slot interpretation is supported by its registration but not a non-sentinel lookup. Both initialize to `0xFF`, not an account ID. In the extended sample the starter is set in 6 recordings and the target in 2. `extendedEnding` is true in 7, and `timeToSwitchTarget` counts down from 120 in 2. `customTimerValue` has only its default.
 - **Confirmed types, supported units:** mission field 15 carries `maxTimeToReturnToMapForTanks` and `killDistFromBattleAreaForTanks`, in that order. Both are f32. The first is an allowance in seconds and the second a distance threshold in world metres. Mission `customState` is a DataBlock. Weather-effects, unlimited-control and exit-settings vectors have no observed nonempty examples.
 
 ### Trigger actions
