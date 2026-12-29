@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.2
+
+Documentation only. The API, decoding and CLI output are the same as in 0.2.1.
+
+### Corrected
+
+`HitContextData` and `ClientHitContextData`, see [the evidence](docs/format/damage.md#place-direction-and-distances-of-a-hit):
+
+- `pos` was described as the impact. It is the place of an explosion. For a direct hit it is the place of the projectile at the last simulation step before it.
+- `start_vel` is a launch velocity only for rounds of guns and for explosions of bombs and torpedoes.
+- `shot_distance` is the straight distance from the launch. `travel_distance` is not the geometric length of the path.
+
 ## 0.2.1
 
 No breaking changes. Decoding and CLI output are the same as in 0.2.0.

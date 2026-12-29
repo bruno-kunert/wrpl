@@ -30,7 +30,7 @@ Scope: format `0x18C2D`, with static evidence from Linux client 2.61.0.42 and ob
 | Carrier | Description | Evidence |
 |---|---|---|
 | `0xF0E9` visual hit | Victim-local position, incoming direction, outward normal, global part ID and material/effect IDs. Position uses signed words scaled by unit type, not recipient category. Direction and normal use the shared [24-bit codec](spatial.md#quantization). | Confirmed |
-| `0xF15F` HitContext | Impact context for the recipient victim. Offender and spawner/firing source are separate references. Health arrays encode pre-hit and quantized post-hit HP, with a separate enabled bitset. | Confirmed |
+| `0xF15F` HitContext | Hit context for the recipient victim. Offender and spawner/firing source are separate references. Health arrays encode pre-hit and quantized post-hit HP, with a separate enabled bitset. | Confirmed |
 | `0xF0C2` HitCamera | `HitData` for the hit-camera viewer, with victim/offender poses, projectile ECS reference, local part references, crew and ship summary fields. The poses are not impact geometry. | Confirmed |
 | `0xF0BC` fatal HitData | Ground/naval death-path report with the same `HitData` grammar, without a separate projectile ECS ID. Not a camera trigger. The native sender can omit the report if there are no events to report. | Confirmed |
 | `0xF058` Kill | Match event naming victim and offender independently of the damage model. Not an ECS removal, part kill or unit-status update. | Confirmed |
@@ -44,8 +44,21 @@ See the [MPI specification](mpi.md) for the layouts. HitContext world `pos`/`dir
 ## In-game penetration and launch fields
 
 - **Supported typed curve axes:** HitContext v6+ includes a piecewise-linear table of `(range_m, penetration_mm)`. X is horizontal range measured from launch, not depth into the victim, speed or slant distance. Y is the game's armor-equivalent penetration in millimetres. Observed nonempty tables have nondecreasing range and start at `start_penetration`. Penetration values can rise. Empty and version-absent tables are distinct.
-- **Supported start and impact quantities:** `start_penetration` is initialized from the first curve value or a fallback. `start_damage` is an initial hit-power scalar, not victim HP loss. V9+ `start_vel` is `(hypot(vx,vz), vy)` in m/s. `start_altitude` is launch world Y in metres, not terrain clearance. `speed` is separate. V0–v8 use the legacy single-scalar branch. `travel_distance`, `shot_distance` and `dist_from_last_hit` are not established as the curve's X axis.
-- **Sentinels:** zero raw props means no handle. HitContext and HitData can encode the same registry handle differently ([weapons](weapons.md#identifier-namespaces)). Bullet set −1 is unset. Zero weapon or ammo index can be valid. Zero launch speed, altitude or hit power does not indicate absence.
+- **Supported start and impact quantities:** `start_penetration` is initialized from the first curve value or a fallback. `start_damage` is an initial hit-power scalar, not victim HP loss. V9+ `start_vel` is `(hypot(vx,vz), vy)` in m/s. `start_altitude` is launch world Y in metres, not terrain clearance. `speed` is separate. V0–v8 use the legacy single-scalar branch. `travel_distance`, `shot_distance` and `dist_from_last_hit` are not established as the curve's X axis. The launch meaning of `start_vel` does not hold for [every hit](#place-direction-and-distances-of-a-hit).
+- **Sentinels:** zero raw props means no handle. HitContext and HitData can encode the same registry handle differently ([weapons](weapons.md#identifier-namespaces)). Bullet set −1 is unset. Zero weapon or ammo index can be valid. Zero hit power does not indicate absence. `start_vel` and `start_altitude` are zero in every direct hit of a projectile entity, where they describe no launch.
+
+## Place, direction and distances of a hit
+
+Observed in 63,246 distinct HitContexts of version 10 from 127 client and server recordings of both formats. Of these, 62,097 are of rounds of guns and 1,149 of projectile entities. For 21,922 rounds, 21,916 of them of tanks and ships, exactly one recorded `SpawnBullet` shot of the source has the same start values, and its ammunition agrees in all of them.
+
+- **Confirmed: with `just_explosion`, `pos` is the place of the explosion.** It equals the place in the entity's explosion message in all 510 hits that have one.
+- **Confirmed: `pos` is not the impact of a direct hit.** It is the place of the projectile at the last simulation step before it. The impact is further along `dir`. For rounds of tanks, the point along `dir` whose distance from the launch is `shot_distance` lies a median 1.8 m horizontally from the centre of the vehicle that was hit, `pos` 14.8 m. In 390 of 1,929 such hits `pos` is exactly the launch, up to 0.2 s of flight before the impact. No field gives the exact place or velocity of the impact.
+- **Confirmed: `shot_distance`** is the straight distance from the launch to the explosion or hit. It is not the distance between the vehicles. The launch of indirect fire can be kilometres away from the source that the message names.
+- **Confirmed: `travel_distance` is not the geometric length of the path.** The game adds up the speed times nominal simulation steps. For 1,461 of 1,509 near rounds it is within 0.05 steps of a whole or half number of steps of 1/48 s times the mean speed. If the first step takes longer than nominal, the extra part is not counted. The last step is counted whole, also the part beyond the hit. In 131 of 1,929 direct hits by rounds of tanks it is shorter than the straight line from the launch to `pos`. For guided missiles, which fly for many steps, it differs by a median 0.2% from the path over the recorded samples.
+- **Supported: `speed`** is the speed at the hit. For 80% of the missiles that hit or explode near aircraft it is within 1.5 m/s of the last recorded speed.
+- **Supported: `dir`** is the direction of the flight. It is a median 0.13° from the last recorded velocity of missiles that explode near aircraft. For direct hits on aircraft it is 5.7° off, which a share of the aircraft's velocity explains.
+- **Confirmed: `start_vel` is a launch velocity** for rounds of guns and for explosions of bombs and torpedoes. For explosions of rockets and missiles it has about the elevation of the launch but a nominal speed, mostly 2,000 m/s. For direct hits of projectile entities it is zero.
+- **Unknown:** `dist_from_last_hit`. It is zero in explosions.
 
 ## Crew, repairs and environmental damage
 
