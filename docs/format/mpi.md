@@ -1744,9 +1744,9 @@ MSB-first bit stream with no inter-field alignment:
 | ≥ 0 | `weapon_index` | `u32` LE | index into the spawner unit's weapon list to resolve `"weapon"` / `"isBelt"` | C |
 | ≥ 0 | `bullet_set_no` | `i32` LE | `"bulletSetNo"` (`−1` when unset) | C |
 | ≥ 0 | `ammo_no` | `i32` LE | `"ammoNo"` | C |
-| ≥ 0 | `pos`, `dir`, `local_pos`, `local_dir` | 4 × (`3 × f32` LE) | `"pos"`, `"dir"` (world), `"lPos"`, `"lDir"` (victim body frame: `Rᵀ·(pos − unit position)`, `Rᵀ·dir`; [spatial](spatial.md)); both direction vectors are unit length | C |
+| ≥ 0 | `pos`, `dir`, `local_pos`, `local_dir` | 4 × (`3 × f32` LE) | `"pos"`, `"dir"` (world, `pos` is [not the impact](damage.md#place-direction-and-distances-of-a-hit) of a direct hit), `"lPos"`, `"lDir"` (victim body frame: `Rᵀ·(pos − unit position)`, `Rᵀ·dir`; [spatial](spatial.md)); both direction vectors are unit length | C |
 | ≥ 0 | `speed` / `start_vel[0]` | `f32` LE | `"speed"` (for `version >= 9`, stored as an optional speed; for `version <= 8`, stored in `startVel.x`) | C (v10) / St (v0–v8) |
-| ≥ 0 | `travel_distance` | `f32` LE | `"travelDistance"` | C |
+| ≥ 0 | `travel_distance` | `f32` LE | `"travelDistance"`, [no geometric length](damage.md#place-direction-and-distances-of-a-hit) | C |
 | ≥ 0 | `piercing_shift` | `f32` LE | `"piercingShift"` | C |
 | ≥ 0 | `seed` | `u32` LE | `"seed"` | C |
 | ≥ 0 | `stability` | 5 × `f32` LE | `"stability"` sub-block: `omega`, `rotationAngle`, `precessionAngle`, `stability`, `reduction` | C |

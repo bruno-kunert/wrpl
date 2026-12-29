@@ -291,9 +291,12 @@ pub struct HitContextData<'a> {
     pub bullet_set_no: i32,
     /// Native `"ammoNo"` (`i32` LE).
     pub ammo_no: i32,
-    /// Native `"pos"` (3 × `f32` LE): world-space impact position.
+    /// Native `"pos"` (3 × `f32` LE), world metres. With [`Self::just_explosion`], the
+    /// place of the explosion. For a direct hit, the place of the projectile at the last
+    /// simulation step before it, not the impact. See `docs/format/damage.md`.
     pub pos: [f32; 3],
-    /// Native `"dir"` (3 × `f32` LE): world-space direction unit vector.
+    /// Native `"dir"` (3 × `f32` LE): direction of the flight, a unit vector in world
+    /// axes. In a direct hit it can include a part of the victim's motion.
     pub dir: [f32; 3],
     /// Native `"lPos"` (3 × `f32` LE): victim body frame,
     /// `Rᵀ · (pos − unit position)` with `R` the victim's unit-sync rotation
@@ -307,8 +310,13 @@ pub struct HitContextData<'a> {
     pub speed: Option<f32>,
     /// Native `"startVel"` (2 × `f32` LE): for v9+, horizontal speed `hypot(vx, vz)` and signed
     /// vertical velocity `vy` in m/s. For v0–v8 this is the legacy `[speed_scalar, 0.0]`.
+    /// The velocity at the start of the flight for a gun's round and for the explosion of
+    /// a bomb or torpedo. For the explosion of a rocket or missile it has a nominal speed,
+    /// and for a direct hit of any projectile entity it is zero.
     pub start_vel: [f32; 2],
-    /// Native `"travelDistance"` (`f32` LE).
+    /// Native `"travelDistance"` (`f32` LE), metres. The game adds it up in nominal
+    /// simulation steps. It is not the geometric length of the path: for some rounds it
+    /// is shorter than the straight line from the launch to [`Self::pos`].
     pub travel_distance: f32,
     /// Native `"piercingShift"` (`f32` LE).
     pub piercing_shift: f32,
@@ -325,7 +333,8 @@ pub struct HitContextData<'a> {
     /// Native `"supportGun"` (`version >= 3`).
     pub support_gun: Option<bool>,
     extra_parts: Option<(u16, BitBlock<'a>)>,
-    /// Native `"shotDistance"` (`version >= 5`).
+    /// Native `"shotDistance"` (`version >= 5`): straight distance in metres from the
+    /// launch to the explosion or, for a direct hit, to the hit.
     pub shot_distance: Option<f32>,
     /// Native `"startPenetration"` (`version >= 6`), in-game mm equivalent.
     pub start_penetration: Option<f32>,
@@ -338,7 +347,8 @@ pub struct HitContextData<'a> {
     /// Native `"isSecond"` (`version >= 7`).
     pub is_second: Option<bool>,
     part_enabled: Option<BitBlock<'a>>,
-    /// Native `"startAltitude"` (`version >= 9`).
+    /// Native `"startAltitude"` (`version >= 9`): world `y` of the launch in metres. Zero
+    /// for a direct hit of a projectile entity, where it describes no launch.
     pub start_altitude: Option<f32>,
     /// Native `"distFromLastHit"` (`version >= 10`).
     pub dist_from_last_hit: Option<f32>,
@@ -761,9 +771,12 @@ pub struct ClientHitContextData<'a> {
     pub ammo_no: i32,
     /// Native `"isBelt"`.
     pub is_belt: bool,
-    /// Native `"pos"` (3 × `f32` LE): world-space impact position.
+    /// Native `"pos"` (3 × `f32` LE), world metres. With [`Self::just_explosion`], the
+    /// place of the explosion. For a direct hit, the place of the projectile at the last
+    /// simulation step before it, not the impact. See `docs/format/damage.md`.
     pub pos: [f32; 3],
-    /// Native `"dir"` (3 × `f32` LE): world-space direction unit vector.
+    /// Native `"dir"` (3 × `f32` LE): direction of the flight, a unit vector in world
+    /// axes. In a direct hit it can include a part of the victim's motion.
     pub dir: [f32; 3],
     /// Native `"lPos"` (3 × `f32` LE): victim body-frame position.
     pub local_pos: [f32; 3],
@@ -772,9 +785,12 @@ pub struct ClientHitContextData<'a> {
     /// Native `"speed"` (`f32` LE): `Some` for `version >= 9`, `None` for
     /// `version <= 8` (where the scalar is stored in [`Self::start_vel`]`[0]`).
     pub speed: Option<f32>,
-    /// Native `"startVel"` (2 × `f32` LE). `[speed_scalar, 0.0]` for `v <= 8`.
+    /// Native `"startVel"` (2 × `f32` LE). `[speed_scalar, 0.0]` for `v <= 8`. See
+    /// [`HitContextData::start_vel`].
     pub start_vel: [f32; 2],
-    /// Native `"travelDistance"` (`f32` LE).
+    /// Native `"travelDistance"` (`f32` LE), metres. The game adds it up in nominal
+    /// simulation steps. It is not the geometric length of the path: for some rounds it
+    /// is shorter than the straight line from the launch to [`Self::pos`].
     pub travel_distance: f32,
     /// Native `"piercingShift"` (`f32` LE).
     pub piercing_shift: f32,
@@ -797,7 +813,8 @@ pub struct ClientHitContextData<'a> {
     pub extra_parts_flag: Option<bool>,
     /// Native `"spawnerObject"`.
     pub spawner_object: Option<Cow<'a, [u8]>>,
-    /// Native `"shotDistance"` (`version >= 5`).
+    /// Native `"shotDistance"` (`version >= 5`): straight distance in metres from the
+    /// launch to the explosion or, for a direct hit, to the hit.
     pub shot_distance: Option<f32>,
     /// Native `"startPenetration"` (`version >= 6`).
     pub start_penetration: Option<f32>,
@@ -809,7 +826,8 @@ pub struct ClientHitContextData<'a> {
     /// Native `"isSecond"` (`version >= 7`).
     pub is_second: Option<bool>,
     part_enabled: Option<(u16, BitBlock<'a>)>,
-    /// Native `"startAltitude"` (`version >= 9`).
+    /// Native `"startAltitude"` (`version >= 9`): world `y` of the launch in metres. Zero
+    /// for a direct hit of a projectile entity, where it describes no launch.
     pub start_altitude: Option<f32>,
     /// Native `"distFromLastHit"` (`version >= 10`).
     pub dist_from_last_hit: Option<f32>,
