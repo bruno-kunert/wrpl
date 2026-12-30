@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.3
+
+No breaking changes. The CLI output is the same as in 0.2.2.
+
+### Added
+
+- `ground_sync::WeaponLoad` and `UnitRecord::weapon_loads`: bullet sets, loading times and remaining rounds of each weapon slot in `0xF074`. Before, they were available only as the raw bits of `UnitRecord::slots`.
+- `CrewMember::regenerating()` for the recorded flag `bool_54`, which stays as it is. The flag is often out of date.
+
+### Corrected
+
+- `time_to_next_extinguisher` is a time of the simulation clock, not a duration as its name says.
+- `WeaponEntry::value` of aircraft is documented as the remaining rounds of the weapon.
+
+### Specification
+
+- [Load state of a weapon slot](docs/format/mpi.md#load-state-of-a-weapon-slot) in `0xF074` and the rounds of [aircraft weapons](docs/format/aircraft.md#unit-body).
+- Fires, extinguishers, stowage timers, healing, crew regeneration and the countdowns to the next rounds.
+
 ## 0.2.2
 
 Documentation only. The API, decoding and CLI output are the same as in 0.2.1.

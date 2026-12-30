@@ -507,9 +507,13 @@ pub struct Weapons<'a> {
 
 #[derive(Debug, Clone)]
 pub struct WeaponEntry<'a> {
+    /// Remaining rounds of the weapon, absolute.
     pub value: i16,
     /// Count as written (may be negative, in which case `values` is empty).
     pub count: i32,
+    /// Rounds of each bullet set, for a weapon that keeps them apart. In server
+    /// recordings nearly always the parts of `value`. In client recordings they do
+    /// not follow launches, while `value` does.
     pub values: ZigzagList<'a>,
 }
 

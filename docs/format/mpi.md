@@ -294,7 +294,9 @@ R (156 files):
 - Nonempty killer names are printable vehicle IDs.
 - 282 of 67 745 rearm states are not all zero.
 
-Meanings are not established. Names are the game's registration strings.
+Names are the game's registration strings. Meanings are not established, except where another
+chapter gives them, such as [crew, healing](damage.md#crew-repairs-and-environmental-damage) and
+the [countdowns to the next rounds](weapons.md#ammunition-reloads-and-stowage).
 
 #### Crew layout (base id 2)
 
@@ -314,7 +316,7 @@ Member:
 |---|---|
 | `occupant_slot` | u8 |
 | `incapacitated` | 1 bit |
-| unknown flag | 1 bit |
+| regeneration flag (`bool_54`) | 1 bit |
 | `replacement_seconds` | f32 LE only when the replacement-time gate is set; absent defaults to −1.0 in the client |
 
 The writer always sends the complete form. The game's reader reads each part only while enough
@@ -333,7 +335,7 @@ R (156 files):
   - **Large crews:** in all 135 fields with 20 or more members `alive_count` is larger than that
     number (for example 286 with 20 members).
   - **Members:** 81 228 fields have no members. The others have 2–6, 20, 24 or 27. There are 98 681
-    members in all, 2 729 with `incapacitated` set and 25 with the unknown flag set.
+    members in all, 2 729 with `incapacitated` set and 25 with the regeneration flag set.
   - **`occupant_slot`:** it runs 0 … *n* − 1 in member order in most fields. 255 and permutations
     occur in others.
   - **Member f32:** the replacement-time gate is set in 308 fields. There `replacement_seconds`
@@ -342,6 +344,9 @@ R (156 files):
     about 60 s more than the time of the packet where it first appears.
   - **Across packets (per object):** `incapacitated` changes 0 → 1 676 times and 1 → 0 122 times,
     and `alive_count` mostly decreases.
+- **Regeneration flag (C):** the health of the member's position was rising on its own when the
+  layout was written. A change of the flag alone usually sends no layout, so it is often out of
+  date. `isCrewRegenerating` (id 193 of type 3) is the union over all members and current.
 - **References:** the field carries no entity ids or damage-part ids, so no link to crew
   entities or damage-part events can be read from it.
 
@@ -1195,7 +1200,7 @@ per-unit length blocks (22 652 204 bits) decode with 0 opaque bits remaining.
 | | bits F, G; u8 H; bit I | C |
 | | I = 1: bit complete, 5-bit dist, 13-bit seq (u8 + 5 bits), var16 length, align, length bytes | C |
 | | I = 0: align, unit state inline (not observed) | St |
-| | bit → 4 × u32; bit → H × slot {bit → u8, u32, u32, u8 m, m × u16}; bit (has weapon controller) → [bit (has locks) → u32 *L* + *L*-bit 9-slot pre-launch guidance-lock block ([aircraft](aircraft.md))]; align | C |
+| | bit → 4 × u32; bit → H × slot {bit → [load state](#load-state-of-a-weapon-slot): u8, f32, f32, u8 m, m × u16}; bit (has weapon controller) → [bit (has locks) → u32 *L* + *L*-bit 9-slot pre-launch guidance-lock block ([aircraft](aircraft.md))]; align | C |
 | unit state | u8 unit version; bit → motion; bit Z; bit; H × {bit, u8, bit → u8, bit, bit, Z: bit → (i16, i16, i8, i8, bit → i16)}; u8 sensors (0–4, + trailer u8 when > 0; aircraft sensor records); u8 countermeasures (≤ 2, no trailer); 4-bit target count (≤ 8) | C |
 | motion | G: 4 × f32 quaternion, bit → tick and two poses, else 3 × i16 Euler angles · bit S · bit T: T → 3 × f32 position (m; observed max 59 357) else 2 × u32 packed position · G: 3 × f32 velocity else 3 × i16 · 3 bytes · bit → (4 bytes, bit) · u8 · bit → block X (6 bytes, bit → 2 bytes, bit, 4 bytes, min(last, 9) bytes) else 2 bits · bit → block Y (u8, 7 bits, u8, u8, 5/4/4/2/3/4 bits) · bit → u8 *n* × (3 u16, 3 u8, 3 u32) | C |
 
@@ -1204,11 +1209,42 @@ per-unit length blocks (22 652 204 bits) decode with 0 opaque bits remaining.
 `encoded × 0.00762940198 − 100 + datum` with a separate native world datum, **not** the message
 header's u16. Without that datum a reader can only report `y − datum`. The ordinary rotation is
 three i16 Euler angles (heading, attitude, bank), and the G quaternion is `(x, y, z, w)`
-([spatial](spatial.md)). Outer slot bytes are a nibble pair and two LE f32s before the counted
-u16 list. In the separate unit-state slot, the Z-gated scalars are two i16 at `180/32767`, two
+([spatial](spatial.md)). The outer slots are [load states](#load-state-of-a-weapon-slot). In the
+separate unit-state slot, the Z-gated scalars are two i16 at `180/32767`, two
 i8 at `180/127`, and optional i16 at `π/32767`. A reader can expose the validated Z-gated
 turret samples while preserving the raw slot range. See [vehicles](vehicles.md) for
 current angles, commanded angles and applicability.
+
+### Load state of a weapon slot
+
+Applies to `0x18C2D` and `0x18C37`. Entry *k* belongs to the same slot as entry *k* of the unit
+state. The block is outside of the delta payload, so it needs no earlier record.
+
+| part | encoding | meaning | conf |
+|---|---|---|---|
+| present | bit | the slot has a weapon with a load state | C |
+| sets | u8 | low four bits: loaded bullet set. High four bits: set selected for loading next | C |
+| start | f32 LE | mission seconds at which loading began, 0 before the first shot | C |
+| ready | f32 LE | mission seconds from which the weapon can fire again, 0 if none is set | C |
+| count | u8 | number of bullet sets | C |
+| rounds | count × u16 LE | remaining rounds of each set with the loaded one, the low half of a 32-bit count. `0xFFFF`: no limit | C, no limit: St + R |
+
+- **Availability:** a server recording has the block for all units. The sender leaves it out for
+  units of others if it sends to one client, so a client recording has it only for the
+  recorder's unit. `0xF073` never has it.
+- **Rounds:** absolute counts. In the extended sample no count rises above the first one of its
+  slot, and the loaded set is the one that loses rounds in all 51,975 shots of weapons with
+  several sets. The first count is what the unit brought. The capacity is not sent.
+- **Times:** they agree with the packet clock as the mission time of the header does. Of 1,095,730
+  shots after a known ready time, one came more than a simulation step before it. While loading is
+  held up, both times move on with the clock. The start is usually the last shot, but it can also
+  begin again without one or go back, so a new start alone is no shot. No ready time does not say
+  that the weapon is ready.
+- **Losses:** one record can hold several shots of a fast gun. 2,581 losses came without a new start,
+  1,935 of them within 60 ms after a part of the unit was killed.
+- **Not sent:** the names of weapon and ammunition.
+
+### Guidance locks and deltas
 
 **Per-unit guidance-lock length blocks.** The outer bit identifies the weapon-controller
 branch. When both that bit and the lock-presence bit are set, the same 9-slot pre-launch

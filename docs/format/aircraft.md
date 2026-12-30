@@ -47,7 +47,7 @@ Field names are descriptive where semantics are known, otherwise positional.
 |---|---|---|---|---|
 | 1 | `lead_bit_0`, `lead_u32`, `lead_bit_1` | bit, u32, bit | C (structure) | A word from the flight-model fuel subsystem. Exact role and scale unknown. All observed words are zero. Not a known clock. |
 | 2 | `flag_block` | bit. If set: 3 bits, 4-bit count *n*, *n* bits. | C (structure) | |
-| 3 | `weapons` | zigzag count *W* (≤ 0 → none). *W* × { zigzag value (game keeps 16 bits), zigzag count *k*, *k* × zigzag } | C (structure) | The game maps the value to weapon state and the list to per-slot ammo clamped to the maximum (St/H). |
+| 3 | `weapons` | zigzag count *W* (≤ 0 → none). *W* × { zigzag value (game keeps 16 bits), zigzag count *k*, *k* × zigzag } | C | In the order of the unit's weapon list: remaining rounds of the weapon, then those of each bullet set. See [weapons](weapons.md#ammunition-reloads-and-stowage). |
 | 4 | `position` | 3 × f32, metres, y up | C | Axes corroborated by replay observations. |
 | 5 | `orientation` | u32, see below | C | |
 | 6 | `velocity` | u32, see below | C | |

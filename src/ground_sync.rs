@@ -301,11 +301,12 @@ pub struct UnitRecord<'a> {
     pub flag_f: bool,
     /// Selects the alternative layout of the state (see [`UnitState`]).
     pub flag_g: bool,
-    /// Number of per-slot records in the state and in [`Self::slots`].
+    /// Number of weapon slots in the state and in [`Self::slots`].
     pub count_h: u8,
     pub payload: Payload<'a>,
     pub words_j: Option<[u32; 4]>,
-    /// Per-slot block (`count_h` entries), validated and kept as a bit range.
+    /// Load states of the weapon slots (`count_h` entries), validated and kept as a
+    /// bit range. Read them with [`Self::weapon_loads`].
     pub slots: Option<BitBlock<'a>>,
     /// Optional length-prefixed pre-launch guidance-lock block, skipped by length like the game
     /// and decoded on demand via [`Self::guidance_locks`].
@@ -313,7 +314,76 @@ pub struct UnitRecord<'a> {
     v18c37: bool,
 }
 
+/// Load state of the weapon in one slot of a [`UnitRecord`]. It is sent whole with
+/// every record that has it, not as a change of an earlier one.
+#[derive(Debug, Clone, Copy)]
+pub struct WeaponLoad<'a> {
+    /// Index of the loaded bullet set. A shot takes a round of this set.
+    pub bullet_set: u8,
+    /// Index of the set that is selected for loading next.
+    pub next_bullet_set: u8,
+    /// Mission seconds at which loading began, usually those of the last shot. While
+    /// loading is held up, it moves on with the clock. 0 before the first shot.
+    pub load_start_seconds: f32,
+    /// Mission seconds from which the weapon can fire again. 0 if none is set, which is
+    /// also the case after some `0xF0BD` messages.
+    pub ready_seconds: f32,
+    rounds: BitBlock<'a>,
+}
+
+/// By value, wherever in a packet the two are.
+impl PartialEq for WeaponLoad<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.bullet_set == other.bullet_set
+            && self.next_bullet_set == other.next_bullet_set
+            && self.load_start_seconds == other.load_start_seconds
+            && self.ready_seconds == other.ready_seconds
+            && self.rounds().eq(other.rounds())
+    }
+}
+
+impl WeaponLoad<'_> {
+    /// Value of [`Self::rounds`] for a set that no shot empties.
+    pub const UNLIMITED: u16 = u16::MAX;
+
+    /// Remaining rounds of each bullet set, with the loaded one. Absolute counts, of
+    /// which only the low 16 bits are sent.
+    pub fn rounds(&self) -> impl ExactSizeIterator<Item = u16> + '_ {
+        let mut r = self.rounds.reader();
+        // The block holds whole words.
+        (0..(self.rounds.len() / 16) as usize).map(move |_| r.u16_le().unwrap_or_default())
+    }
+}
+
+fn read_load<'a>(r: &mut BitReader<'a>) -> std::result::Result<Option<WeaponLoad<'a>>, BitError> {
+    if !r.bit()? {
+        return Ok(None);
+    }
+    let sets = r.u8()?;
+    let load_start_seconds = f32::from_bits(r.u32_le()?);
+    let ready_seconds = f32::from_bits(r.u32_le()?);
+    let count = r.u8()?;
+    Ok(Some(WeaponLoad {
+        bullet_set: sets & 0xF,
+        next_bullet_set: sets >> 4,
+        load_start_seconds,
+        ready_seconds,
+        rounds: BitBlock::skip(r, u64::from(count) * 16)?,
+    }))
+}
+
 impl<'a> UnitRecord<'a> {
+    /// The load state of each weapon slot, or `None` when the record has none. The place
+    /// is that of [`WeaponSlots::iter`]. A slot is `None` without a weapon that has one.
+    ///
+    /// The sender leaves the block out for every unit but the receiver's own if it
+    /// sends to one client, so client recordings have only the recorder's vehicle.
+    pub fn weapon_loads(&self) -> Option<impl Iterator<Item = Option<WeaponLoad<'a>>> + 'a> {
+        let mut r = self.slots?.reader();
+        // `read` has checked every entry.
+        Some((0..self.count_h).map_while(move |_| read_load(&mut r).ok()))
+    }
+
     /// Streams the populated pre-launch guidance-lock slots inside [`Self::opaque`], or `None`
     /// when this record carried no length block.
     pub fn guidance_locks(&self) -> Option<GuidanceLocks<'a>> {
@@ -404,15 +474,7 @@ impl<'a> UnitRecord<'a> {
         if r.bit().ctx("truncated unit record tail")? {
             let start = r.position();
             for _ in 0..rec.count_h {
-                if r.bit().ctx("truncated slot block")? {
-                    r.u8().ctx("truncated slot block")?;
-                    r.u32_le().ctx("truncated slot block")?;
-                    r.u32_le().ctx("truncated slot block")?;
-                    let m = r.u8().ctx("truncated slot block")?;
-                    for _ in 0..m {
-                        r.u16_le().ctx("truncated slot block")?;
-                    }
-                }
+                read_load(r).ctx("truncated slot block")?;
             }
             let mut skip = BitReader::range(r.data(), start, r.position());
             rec.slots = Some(BitBlock::skip(&mut skip, r.position() - start).ctx("slot block")?);
@@ -1815,6 +1877,63 @@ mod tests {
             let bytes = w.done();
             let motion = Motion::read(&mut BitReader::new(&bytes), true, false).unwrap();
             assert_eq!(motion.poses.map(|p| p.tick), tick);
+        }
+    }
+
+    #[test]
+    fn weapon_loads_keep_their_slot_and_words() {
+        // Slots with two bullet sets, without a load, and with a set without limit.
+        let record = |cut: usize| {
+            let mut w = W::default();
+            w.bits(1, 1).bits(0, 6).bytes(&[3]).bits(1, 1);
+            w.bits(1, 1)
+                .bits(0, 5)
+                .bytes(&[7])
+                .bits(0, 5)
+                .bytes(&[0])
+                .align();
+            w.bits(0, 1).bits(1, 1);
+            w.bits(1, 1).bytes(&[0x21]);
+            w.bytes(&12.5f32.to_le_bytes())
+                .bytes(&19.25f32.to_le_bytes());
+            w.bytes(&[2, 0x01, 0x02, 5, 0]);
+            w.bits(0, 1);
+            w.bits(1, 1).bytes(&[0; 9]).bytes(&[1, 0xFF, 0xFF]);
+            w.bits(0, 1).align();
+            let mut bytes = w.done();
+            bytes.truncate(bytes.len() - cut);
+            bytes
+        };
+        let bytes = record(0);
+        let mut r = BitReader::new(&bytes);
+        assert!(r.bit().unwrap());
+        let mut padding = 0;
+        let rec = UnitRecord::read(&mut r, 9, &mut padding, false).unwrap();
+        let loads: Vec<_> = rec.weapon_loads().unwrap().collect();
+        let [Some(first), None, Some(last)] = &loads[..] else {
+            panic!("slots moved");
+        };
+        assert_eq!((first.bullet_set, first.next_bullet_set), (1, 2));
+        assert_eq!(
+            (first.load_start_seconds, first.ready_seconds),
+            (12.5, 19.25)
+        );
+        assert_eq!(first.rounds().collect::<Vec<_>>(), [0x0201, 5]);
+        assert_eq!(last.rounds().collect::<Vec<_>>(), [WeaponLoad::UNLIMITED]);
+        // The same load elsewhere in other data is equal.
+        let mut other = bytes.clone();
+        *other.last_mut().unwrap() ^= 1;
+        other.push(0);
+        let mut r = BitReader::new(&other);
+        r.bit().unwrap();
+        let rec = UnitRecord::read(&mut r, 9, &mut padding, false).unwrap();
+        assert!(rec.weapon_loads().unwrap().eq(loads.iter().copied()));
+        assert_ne!(first, last);
+        for cut in 1..20 {
+            let bytes = record(cut);
+            let mut r = BitReader::new(&bytes);
+            r.bit().unwrap();
+            assert!(UnitRecord::read(&mut r, 9, &mut 0, false).is_err(), "{cut}");
         }
     }
 

@@ -186,9 +186,15 @@ pub enum DasNetSimpleEvent<'a> {
         data: EcsList<'a>,
     },
     ExtinguishSystemNetSync {
+        /// Seconds from the record, nearly always sent with the start of extinguishing
+        /// only. `-1` for none.
         crew_busy_remaining_time: f32,
+        /// Seconds from the record until extinguishing ends. `-1` for none.
         extinguisher_remaining_time: f32,
+        /// In spite of its name not a duration, but the simulation time from which on
+        /// the next one can be used. `-1` for none.
         time_to_next_extinguisher: f32,
+        /// Extinguishers left. Always zero for ships.
         extinguisher_count: i32,
     },
     ShipWaterNetSync {
@@ -198,6 +204,7 @@ pub enum DasNetSimpleEvent<'a> {
     },
     AmmoStowageReplenishmentReset {
         stowage_id: i32,
+        /// Simulation time at which the timer that began again will end.
         end_time: f32,
     },
     /// `CmdAmmoStowageForceReloadGun` (`0x0BB08A3B`).

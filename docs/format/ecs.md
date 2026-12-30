@@ -555,8 +555,10 @@ The seven schemes without a custom stream have no conditional fields and need no
 state to parse. The fire `IntList` is always present, even when `isBurning` is false
 (empty in that case in these replays). `EventShipWaterNetSync` sends a flat list of water
 values followed by balance values, one of each per cover part (St). The list codecs
-support nonempty breach lists, which were observed in `0x18C37`. Fire list entry meanings
-and the units of most timer fields are unknown.
+support nonempty breach lists, which were observed in `0x18C37`. The meanings of fires and
+extinguishers are in [damage](damage.md#crew-repairs-and-environmental-damage).
+`timeToNextExtinguisher` and `endTime` are times of the simulation clock. The other two times
+of the extinguisher are seconds from the record.
 
 Events of unknown type and unparsed suffixes should remain available as raw data.
 
