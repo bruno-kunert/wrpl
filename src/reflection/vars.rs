@@ -1311,6 +1311,7 @@ pub struct CrewHead {
     pub alive_count: u16,
     pub bool_0c: bool,
     /// Absolute healing-cooldown deadline in simulation seconds, or `-1` when inactive.
+    /// It is set, to 60 s later, when a healing is completed.
     pub healing_cooldown_deadline: f32,
 }
 
@@ -1321,10 +1322,21 @@ pub struct CrewMember {
     pub occupant_slot: u8,
     /// Crew loss bit, set on hit and cleared on restore.
     pub incapacitated: bool,
+    /// The health of this position was rising on its own when the layout was written.
+    /// Often out of date, see [`Self::regenerating`].
     pub bool_54: bool,
     /// Replacement countdown (`timeToTakePlace`), absent unless [`CrewHead::bool_0c`] is set (the
     /// reader then stores −1.0).
     pub replacement_seconds: Option<f32>,
+}
+
+impl CrewMember {
+    /// The recorded flag [`Self::bool_54`]. A change of it alone usually sends no layout,
+    /// so it can be long out of date. For the present state use `isCrewRegenerating`
+    /// (variable 193 of tanks), which covers all positions together.
+    pub fn regenerating(&self) -> bool {
+        self.bool_54
+    }
 }
 
 impl CrewLayout<'_> {

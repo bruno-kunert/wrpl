@@ -41,7 +41,7 @@ Every claim is scoped to the format, game build or sample that a chapter names. 
 | **H** | Hypothesis | Plausible but not established. A hypothesis is not a decoder rule. |
 | **?** | Unknown | Not established. Unknown does not imply unused. |
 
-Counts quoted as evidence refer to the observed recordings of the stated format and builds. "Extended sample" refers to 127 recordings, 86 from servers and 41 from clients, of `0x18C2D` and `0x18C37`. Synthetic fixtures exercise implementation behavior. They do not prove that the game emits a given case.
+Counts quoted as evidence refer to the observed recordings of the stated format and builds. "Extended sample" refers to 127 recordings, 86 from servers and 41 from clients, of `0x18C2D` and `0x18C37`. "Further recordings" are 88 others, 6 from servers and 82 from clients, on which claims about crew, fires, replenishment and stowages were tested after they were made. Synthetic fixtures exercise implementation behavior. They do not prove that the game emits a given case.
 
 ## Conventions
 
