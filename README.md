@@ -94,6 +94,8 @@ Timings use release builds on one Linux host with a warm filesystem cache, four 
 
 WRPL does not reconstruct matches, resolve player identities or simulate game state. `match_summary` reports the observed packet clock span, not full match duration. Review CLI output before sharing it because replay data can contain private information.
 
+Client camera (`0x5803 / 0xD043`, `0xD045`) and aircraft cockpit telemetry (`0x5803 / 0xD04A`) appear only in client recordings (server recordings may emit `0x5803 / 0xD044` only with the `0xFFFFFFFF` clear sentinel). Cockpit telemetry describes only the recording player's active aircraft when it has a cockpit, available channels depend on that aircraft's cockpit instrumentation, missing channels must not be interpreted as zero, and recorded cockpit instruments remain distinct from vehicle movement payloads and server-only `0xF0CC` view messages.
+
 ## License
 
 WRPL is an independent project and is not affiliated with Gaijin Entertainment. Original material is licensed under [MIT or Apache-2.0](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) and [format provenance](docs/provenance.md).

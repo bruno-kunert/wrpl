@@ -360,6 +360,11 @@ pub mod message_class {
     pub const SHELL_TOGGLE_GUIDANCE: u32 = 0x000C_AD30;
     /// `EventFinishAssist` (`0x5C4D2CF3`, event `0x715ea72f`), empty body.
     pub const FINISH_ASSIST: u32 = 0x5C4D_2CF3;
+    /// `EventCantReloadingFromBox` (`0xE42A33A5`, event `0x12a345bd`), empty body (`0x18C37`).
+    pub const CANT_RELOADING_FROM_BOX: u32 = 0xE42A_33A5;
+    /// `EventNetSendSupportUnitStatusHint` (`0x9888EB40`, event `0xccac6cde`),
+    /// 40-bit body (`0x18C37`).
+    pub const SUPPORT_UNIT_STATUS_HINT: u32 = 0x9888_EB40;
     /// [`super::MessageC15AE071`] (`0x18C37` only).
     pub const MSG_C15AE071: u32 = 0xC15A_E071;
 }
@@ -397,6 +402,7 @@ impl<'a> CreateNotLockedFx<'a> {
 /// A message body decoded by its class hash (from [`MessageClasses::class`]),
 /// never by the numeric id, whose assignment depends on the type-8 table.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum MessageBody<'a> {
     Msg5EF9D823(Message5EF9D823<'a>),
     DasNetEvent(DasNetEvent<'a>),
@@ -461,6 +467,21 @@ pub enum MessageBody<'a> {
     },
     /// `EventFinishAssist` (`0x5C4D2CF3`, event `0x715ea72f`), no fields.
     FinishAssist {
+        padding_bits: u64,
+    },
+    /// `EventCantReloadingFromBox` (`0xE42A33A5`, event `0x12a345bd`), no fields
+    /// (`0x18C37`).
+    CantReloadingFromBox {
+        padding_bits: u64,
+    },
+    /// `EventNetSendSupportUnitStatusHint` (`0x9888EB40`, event `0xccac6cde`),
+    /// 40-bit body (`0x18C37`).
+    SupportUnitStatusHint {
+        /// Signed 32-bit hint table index.
+        hint_id: i32,
+        /// Raw flags byte (bit 0 gates the `"isOwner"` notification key, bit 1
+        /// inverted supplies its boolean value; higher bits preserved raw).
+        flags: u8,
         padding_bits: u64,
     },
     /// Class `0xC15AE071` (`0x18C37`).
@@ -634,6 +655,22 @@ impl<'a> MessageBody<'a> {
                     return Err(bad("rendinst destruction snapshot without base pool hash"));
                 }
                 Ok(Self::RiDestrSnapshot(s))
+            }
+            (FORMAT_18C37, message_class::CANT_RELOADING_FROM_BOX) => {
+                Ok(Self::CantReloadingFromBox {
+                    padding_bits: body.len,
+                })
+            }
+            (FORMAT_18C37, message_class::SUPPORT_UNIT_STATUS_HINT) => {
+                let mut r = body.reader();
+                let e = ctx("truncated EventNetSendSupportUnitStatusHint");
+                let hint_id = r.u32_le().map_err(&e)? as i32;
+                let flags = r.u8().map_err(&e)?;
+                Ok(Self::SupportUnitStatusHint {
+                    hint_id,
+                    flags,
+                    padding_bits: r.remaining(),
+                })
             }
             (FORMAT_18C37, message_class::MSG_C15AE071) => {
                 Ok(Self::MsgC15AE071(MessageC15AE071::read(body)?))
@@ -3858,6 +3895,7 @@ fn read_string<'a>(r: &mut BitReader<'a>, max: u64) -> Result<Cow<'a, [u8]>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ListElement {
     /// Raw bits of the given width (numbers, points, colours, matrices).
     Raw(u32),
@@ -3913,6 +3951,7 @@ pub struct EcsList<'a> {
 
 /// One list element.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ListItem<'a> {
     /// The element's bits (interpret by the list type, e.g. f32 for
     /// `ecs::FloatList`, little-endian like the single values).
@@ -4271,24 +4310,41 @@ fn list_18c37(name: u32, ty: u32) -> bool {
     const FLOAT_LIST: u32 = fnv1a(b"ecs::FloatList");
     const UINT32_LIST: u32 = fnv1a(b"ecs::UInt32List");
     const IPOINT2_LIST: u32 = fnv1a(b"ecs::IPoint2List");
+    const POINT2_LIST: u32 = fnv1a(b"ecs::Point2List");
     const POINT3_LIST: u32 = fnv1a(b"ecs::Point3List");
     const POINT4_LIST: u32 = fnv1a(b"ecs::Point4List");
     matches!(
         (name, ty),
         (
-            0x3460_4420 | 0xf4d9_01f9 | 0x5810_ef17 | 0x893d_e59e,
+            0x238e_6e0f
+                | 0x28fc_fd3d
+                | 0x3460_4420
+                | 0x5810_ef17
+                | 0x67b0_cd51
+                | 0x7b14_fda7
+                | 0x893d_e59e
+                | 0xc0b2_41f0
+                | 0xe337_2559
+                | 0xf4d9_01f9,
             INT_LIST
-        ) | (0x34bd_8c00, INT16_LIST)
+        ) | (0x34bd_8c00 | 0x47e0_8dcf, INT16_LIST)
             | (0x6979_c124, EID_LIST)
             | (0x7ba4_8bbd | 0x67aa_31b4, BOOL_LIST)
             | (0xf224_5d7c, STRING_LIST)
             | (
-                0x04ae_cdb2 | 0x3b7c_1134 | 0xa1a4_3138 | 0x175f_954e,
+                0x04ae_cdb2
+                    | 0x175f_954e
+                    | 0x3116_10cb
+                    | 0x3b7c_1134
+                    | 0x53e0_4535
+                    | 0xa1a4_3138
+                    | 0xa641_e6e6,
                 FLOAT_LIST
             )
-            | (0x66eb_5f6b, UINT32_LIST)
+            | (0x66eb_5f6b | 0x955e_4350 | 0xf8ed_923c, UINT32_LIST)
             | (0x5380_ae03, IPOINT2_LIST)
-            | (0x9f47_23ee, POINT3_LIST)
+            | (0x110d_473e, POINT2_LIST)
+            | (0x9223_c59b | 0x9f47_23ee, POINT3_LIST)
             | (0xa5d1_e05e | 0xfbae_9053, POINT4_LIST)
     )
 }
@@ -7882,6 +7938,304 @@ mod tests {
         assert_eq!(
             MessageBody::read_for_format(0x18C3A, message_class::FINISH_ASSIST, &empty).unwrap(),
             MessageBody::Undecoded
+        );
+    }
+
+    #[test]
+    fn format_18c37_cant_reloading_from_box_and_support_unit_status_hint() {
+        let empty = BitBlock::whole(&[]);
+        assert_eq!(
+            MessageBody::read_for_format(
+                FORMAT_18C37,
+                message_class::CANT_RELOADING_FROM_BOX,
+                &empty,
+            )
+            .unwrap(),
+            MessageBody::CantReloadingFromBox { padding_bits: 0 }
+        );
+        let extra = BitBlock::whole(&[0xFF]);
+        assert_eq!(
+            MessageBody::read_for_format(
+                FORMAT_18C37,
+                message_class::CANT_RELOADING_FROM_BOX,
+                &extra,
+            )
+            .unwrap(),
+            MessageBody::CantReloadingFromBox { padding_bits: 8 }
+        );
+        for fmt in [FORMAT_18C2D, 0x18C3A] {
+            assert_eq!(
+                MessageBody::read_for_format(fmt, message_class::CANT_RELOADING_FROM_BOX, &empty)
+                    .unwrap(),
+                MessageBody::Undecoded
+            );
+        }
+
+        // EventNetSendSupportUnitStatusHint (0x9888EB40): i32 LE + u8 (40 bits), 0x18C37 only.
+        for (hint_id, flags) in [(228i32, 7u8), (236, 0), (-1, 0xFF)] {
+            let mut raw = [0u8; 5];
+            raw[..4].copy_from_slice(&hint_id.to_le_bytes());
+            raw[4] = flags;
+            let blk = BitBlock::whole(&raw);
+            assert_eq!(
+                MessageBody::read_for_format(
+                    FORMAT_18C37,
+                    message_class::SUPPORT_UNIT_STATUS_HINT,
+                    &blk,
+                )
+                .unwrap(),
+                MessageBody::SupportUnitStatusHint {
+                    hint_id,
+                    flags,
+                    padding_bits: 0,
+                }
+            );
+            for fmt in [FORMAT_18C2D, 0x18C3A] {
+                assert_eq!(
+                    MessageBody::read_for_format(
+                        fmt,
+                        message_class::SUPPORT_UNIT_STATUS_HINT,
+                        &blk,
+                    )
+                    .unwrap(),
+                    MessageBody::Undecoded
+                );
+            }
+        }
+
+        let mut w = W::default();
+        w.bits(0b101, 3)
+            .bytes(&235i32.to_le_bytes())
+            .bytes(&[7])
+            .bits(0b10011, 5);
+        let unaligned_buf = w.done();
+        let unaligned = BitBlock::from_range(&unaligned_buf, 3, 45);
+        assert_eq!(
+            MessageBody::read_for_format(
+                FORMAT_18C37,
+                message_class::SUPPORT_UNIT_STATUS_HINT,
+                &unaligned,
+            )
+            .unwrap(),
+            MessageBody::SupportUnitStatusHint {
+                hint_id: 235,
+                flags: 7,
+                padding_bits: 5,
+            }
+        );
+
+        let raw = [0xe4, 0x00, 0x00, 0x00, 0x07];
+        for bits in [0u64, 32, 39] {
+            let short = BitBlock::from_range(&raw, 0, bits);
+            assert!(
+                MessageBody::read_for_format(
+                    FORMAT_18C37,
+                    message_class::SUPPORT_UNIT_STATUS_HINT,
+                    &short,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn format_18c37_join_in_progress_lists_handle_empty_signed_sentinels_and_malformed() {
+        let def = |name_hash, ty: &[u8]| ComponentDef {
+            name_hash,
+            type_hash: fnv1a(ty),
+        };
+        let int_a = def(0x238e_6e0f, b"ecs::IntList");
+        let int_b = def(0xc0b2_41f0, b"ecs::IntList");
+        let int16 = def(0x47e0_8dcf, b"ecs::Int16List");
+        let p2 = def(0x110d_473e, b"ecs::Point2List");
+        let u32_list = def(0xf8ed_923c, b"ecs::UInt32List");
+
+        let mut w = W::default();
+        w.bits(1, 1);
+        w.bytes(&[0]);
+        w.bytes(&[0]);
+        w.bytes(&[4])
+            .bytes(&2248i16.to_le_bytes())
+            .bytes(&(-1i16).to_le_bytes())
+            .bytes(&i16::MIN.to_le_bytes())
+            .bytes(&i16::MAX.to_le_bytes());
+        w.bytes(&[3])
+            .bytes(&(-1i32).to_le_bytes())
+            .bytes(&i32::MIN.to_le_bytes())
+            .bytes(&i32::MAX.to_le_bytes());
+        w.bytes(&[1])
+            .bytes(&1.25f32.to_le_bytes())
+            .bytes(&(-3.5f32).to_le_bytes());
+        w.bytes(&[1]).bytes(&u32::MAX.to_le_bytes());
+        w.bytes(&[0xA5]);
+        let data = w.done();
+        let mut r = BitReader::new(&data);
+        assert!(r.bit().unwrap());
+
+        for bad_def in [
+            def(0x238e_6e0e, b"ecs::IntList"),
+            def(0x238e_6e0f, b"ecs::FloatList"),
+            def(0x47e0_8dcf, b"ecs::IntList"),
+        ] {
+            let pos = r.position();
+            assert_eq!(
+                read_value_18c37(&mut r, bad_def, &registry_18c37()).unwrap(),
+                None
+            );
+            assert_eq!(r.position(), pos);
+        }
+
+        let Some(ComponentValue::List(l0)) =
+            read_value_18c37(&mut r, int_a, &registry_18c37()).unwrap()
+        else {
+            panic!("expected empty IntList");
+        };
+        assert_eq!((l0.count, l0.items().count()), (0, 0));
+
+        let Some(ComponentValue::List(l1)) =
+            read_value_18c37(&mut r, int16, &registry_18c37()).unwrap()
+        else {
+            panic!("expected empty Int16List");
+        };
+        assert_eq!((l1.count, l1.items().count()), (0, 0));
+
+        let Some(ComponentValue::List(l2)) =
+            read_value_18c37(&mut r, int16, &registry_18c37()).unwrap()
+        else {
+            panic!("expected Int16List");
+        };
+        let i16s: Vec<i16> = l2
+            .items()
+            .map(|it| match it {
+                ListItem::Raw(b) => b.reader().u16_le().unwrap() as i16,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(i16s, [2248, -1, i16::MIN, i16::MAX]);
+
+        let Some(ComponentValue::List(l3)) =
+            read_value_18c37(&mut r, int_b, &registry_18c37()).unwrap()
+        else {
+            panic!("expected IntList");
+        };
+        let i32s: Vec<i32> = l3
+            .items()
+            .map(|it| match it {
+                ListItem::Raw(b) => b.reader().u32_le().unwrap() as i32,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(i32s, [-1, i32::MIN, i32::MAX]);
+
+        let Some(ComponentValue::List(l4)) =
+            read_value_18c37(&mut r, p2, &registry_18c37()).unwrap()
+        else {
+            panic!("expected Point2List");
+        };
+        let pts: Vec<[f32; 2]> = l4
+            .items()
+            .map(|it| match it {
+                ListItem::Raw(b) => {
+                    let mut br = b.reader();
+                    [br.f32_le().unwrap(), br.f32_le().unwrap()]
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(pts, [[1.25, -3.5]]);
+
+        let Some(ComponentValue::List(l5)) =
+            read_value_18c37(&mut r, u32_list, &registry_18c37()).unwrap()
+        else {
+            panic!("expected UInt32List");
+        };
+        let u32s: Vec<u32> = l5
+            .items()
+            .map(|it| match it {
+                ListItem::Raw(b) => b.reader().u32_le().unwrap(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(u32s, [u32::MAX]);
+        assert_eq!(r.u8().unwrap(), 0xA5);
+
+        let mut long = vec![0x80, 0x01];
+        for i in 0..128i16 {
+            long.extend_from_slice(&(-i).to_le_bytes());
+        }
+        let Some(ComponentValue::List(l6)) =
+            read_value_18c37(&mut BitReader::new(&long), int16, &registry_18c37()).unwrap()
+        else {
+            panic!("expected 128-element Int16List");
+        };
+        assert_eq!((l6.count, l6.items().count()), (128, 128));
+
+        let new_pairs: [(u32, &[u8], usize); 14] = [
+            (0x238e_6e0f, b"ecs::IntList", 4),
+            (0x28fc_fd3d, b"ecs::IntList", 4),
+            (0x67b0_cd51, b"ecs::IntList", 4),
+            (0x7b14_fda7, b"ecs::IntList", 4),
+            (0xc0b2_41f0, b"ecs::IntList", 4),
+            (0xe337_2559, b"ecs::IntList", 4),
+            (0x47e0_8dcf, b"ecs::Int16List", 2),
+            (0x3116_10cb, b"ecs::FloatList", 4),
+            (0x53e0_4535, b"ecs::FloatList", 4),
+            (0xa641_e6e6, b"ecs::FloatList", 4),
+            (0x955e_4350, b"ecs::UInt32List", 4),
+            (0xf8ed_923c, b"ecs::UInt32List", 4),
+            (0x110d_473e, b"ecs::Point2List", 8),
+            (0x9223_c59b, b"ecs::Point3List", 12),
+        ];
+        for (name_hash, ty, elem_bytes) in new_pairs {
+            let d = def(name_hash, ty);
+            let Some(ComponentValue::List(empty_l)) =
+                read_value_18c37(&mut BitReader::new(&[0]), d, &registry_18c37()).unwrap()
+            else {
+                panic!("expected empty list for {name_hash:#010x}");
+            };
+            assert_eq!(empty_l.count, 0);
+            let mut one = vec![1u8];
+            one.extend(std::iter::repeat_n(0x3Fu8, elem_bytes));
+            let Some(ComponentValue::List(one_l)) =
+                read_value_18c37(&mut BitReader::new(&one), d, &registry_18c37()).unwrap()
+            else {
+                panic!("expected 1-element list for {name_hash:#010x}");
+            };
+            assert_eq!((one_l.count, one_l.items().count()), (1, 1));
+            assert!(
+                read_value_18c37(
+                    &mut BitReader::new(&one[..one.len() - 1]),
+                    d,
+                    &registry_18c37(),
+                )
+                .is_err()
+            );
+        }
+
+        assert!(read_value_18c37(&mut BitReader::new(&[0x80]), int_a, &registry_18c37()).is_err());
+        assert!(
+            read_value_18c37(
+                &mut BitReader::new(&leb(0x10_0001)),
+                int16,
+                &registry_18c37()
+            )
+            .is_err()
+        );
+        assert!(
+            read_value_18c37(
+                &mut BitReader::new(&[2, 0x01, 0x00, 0x02]),
+                int16,
+                &registry_18c37(),
+            )
+            .is_err()
+        );
+        assert!(
+            read_value_18c37(
+                &mut BitReader::new(&[1, 0x01, 0x02, 0x03]),
+                int_a,
+                &registry_18c37(),
+            )
+            .is_err()
         );
     }
 }

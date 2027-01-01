@@ -1013,7 +1013,7 @@ fn mpi_parsed(
             lg.padding += table_padding();
             Ok(all - bits.div_ceil(8))
         }
-        Ok(None) => {
+        Ok(None) | Ok(Some(_)) => {
             let label = if legacy {
                 "type-4 message class"
             } else {
@@ -1340,6 +1340,8 @@ fn ecs_opaque_bits(
                     | BombingZoneStateChanged { padding_bits, .. }
                     | ExhaustBackfireFxStart { padding_bits }
                     | FinishAssist { padding_bits }
+                    | CantReloadingFromBox { padding_bits }
+                    | SupportUnitStatusHint { padding_bits, .. }
                     | ShipRemoveBreach { padding_bits, .. }
                     | ShellToggleGuidance { padding_bits, .. }
                     | RepairAssistantChanged { padding_bits, .. }
@@ -1382,7 +1384,7 @@ fn ecs_opaque_bits(
                 Some(RiExtraPoolSync(p)) => (p.stream_trailing_bits, p.padding_bits),
                 Some(MsgC15AE071(m)) => (m.stream_trailing_bits, m.padding_bits),
                 Some(RiDestrSnapshot(s)) => (s.stream_trailing_bits, s.padding_bits),
-                Some(Undecoded) => {
+                Some(Undecoded) | Some(_) => {
                     item = (Cat::Unsupported, "type-6 message class", key);
                     (m.body.len(), 0)
                 }

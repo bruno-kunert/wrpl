@@ -86,6 +86,10 @@ pub const FORMATS: [FormatSupport; 3] = [
             GameVersion([2, 63, 0, 11]),
             GameVersion([2, 63, 0, 15]),
             GameVersion([2, 63, 0, 21]),
+            GameVersion([2, 63, 0, 32]),
+            GameVersion([2, 63, 0, 47]),
+            GameVersion([2, 63, 0, 50]),
+            GameVersion([2, 63, 0, 54]),
         ],
     },
     FormatSupport {
@@ -136,11 +140,13 @@ mod tests {
         let v2_63_0_21 = GameVersion::from_raw(0x0002_003F_0000_0015);
         assert_eq!(v2_63_0_21.to_string(), "2.63.0.21");
         assert!(support(FORMAT_18C37).game_versions.contains(&v2_63_0_21));
-        assert!(
-            support(FORMAT_18C37)
-                .game_versions
-                .contains(&GameVersion([2, 63, 0, 15]))
-        );
+        for patch in [9, 11, 15, 21, 32, 47, 50, 54] {
+            assert!(
+                support(FORMAT_18C37)
+                    .game_versions
+                    .contains(&GameVersion([2, 63, 0, patch]))
+            );
+        }
         assert_eq!(support(0x18C0B).validation, Validation::Historical);
         // 0x18C1C occurs only in synthetic tests. Like an unknown version, it
         // claims no validation.

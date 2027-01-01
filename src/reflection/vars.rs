@@ -749,6 +749,7 @@ fn player(id: u16) -> Option<(&'static str, Coder)> {
 
 /// A decoded variable value.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum VarValue<'a> {
     Bool(bool),
     U8(u8),

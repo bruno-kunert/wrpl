@@ -30,6 +30,7 @@ use crate::bits::{BitBlock, BitError, BitReader};
 use crate::error::{Error, Result};
 
 mod aircraft_events;
+pub mod float_bank;
 mod game_events;
 mod ground_events;
 mod ground_state;
@@ -43,6 +44,7 @@ pub use aircraft_events::{
     AircraftControlGroups, AircraftDeathPosition, AircraftDestructionEffect,
     AircraftIndexedDamageEffect, AirfieldServiceCompleted, GunReloaded, TriggerReloadSchedule,
 };
+pub use float_bank::FloatChannel;
 pub use game_events::{
     ArmyMapPoint, BulletStreamEntry, BulletStreamSync, EconInitAmmo, EconUpdateModification,
     HudHint, IndicatorValues, MAX_BULLET_STREAM_PROPS, ORDERS_OBJECT, OrderRequestResult,
@@ -1583,6 +1585,7 @@ impl<'a> RespawnBaseReset<'a> {
 
 /// A decoded message of a known class.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Message<'a> {
     Kill(Kill<'a>),
     SevereDamage(Damage<'a>),
@@ -1972,6 +1975,7 @@ fn shares_18c2d_codec(object: u16, category: u8, message: u16) -> bool {
             1 => matches!(
                 message,
                 id::GROUND_WEAPON_MEMBER_ACTION
+                    | id::GROUND_WEAPON_STATE
                     | id::GROUND_AIM_AXIS_2
                     | id::GROUND_MODEL_ACTION
                     | id::UNIT_SLOT_ACTION
@@ -4103,5 +4107,45 @@ mod tests {
             panic!("expected UnitWinchDetach");
         };
         assert_eq!(m.unit(), Some(0x0801));
+
+        // 0xF0D6 (GroundWeaponState) on cat 1 in both 0x18C2D and 0x18C37.
+        let ground_weapon_state = [
+            0x00, 0x08, 0xd6, 0xf0, 0x07, 0x00, 0x0e, 0x13, 0x00, 0x14, 0x00, 0x49, 0x80,
+        ];
+        let env = envelope(&ground_weapon_state).unwrap().unwrap();
+        for fmt in [crate::version::FORMAT_18C2D, crate::version::FORMAT_18C37] {
+            let Some(Message::GroundWeaponState(s)) = env.decode_for_format(fmt).unwrap() else {
+                panic!("expected GroundWeaponState on {fmt:#x}");
+            };
+            assert_eq!(
+                (s.field_1, s.field_2, s.field_3),
+                (Some(19), Some(0), Some(20))
+            );
+            assert!(s.other.is_empty());
+        }
+        // Unknown format and wrong category stay undecoded.
+        assert!(
+            env.decode_for_format(crate::version::FORMAT_18C37 + 1)
+                .unwrap()
+                .is_none()
+        );
+        let mut wrong_cat = ground_weapon_state;
+        wrong_cat[1] = 0x00;
+        assert!(
+            envelope(&wrong_cat)
+                .unwrap()
+                .unwrap()
+                .decode_for_format(crate::version::FORMAT_18C37)
+                .unwrap()
+                .is_none()
+        );
+        // Truncated field-table body fails on 0x18C37.
+        assert!(
+            envelope(&ground_weapon_state[..ground_weapon_state.len() - 1])
+                .unwrap()
+                .unwrap()
+                .decode_for_format(crate::version::FORMAT_18C37)
+                .is_err()
+        );
     }
 }
