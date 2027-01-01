@@ -1327,6 +1327,11 @@ this layout.
 
 ## Camera of the controlling client (categories 0 and 1, `0xF0CC`)
 
+Observed in server recordings only (0 occurrences in observed client recordings). This is a
+separate per-vehicle data source from client-only [`0x5803 / 0xD043`](#client-recording-differences-0x18c2d-and-0x18c37),
+carrying client-sent controller aim and camera vectors rather than the local client's rendered
+camera stream.
+
 The observed field-masked container uses mask `0xFE` and seven fields (C).
 
 | field | encoding | use in apply | observed | conf |
@@ -2682,7 +2687,7 @@ empty body, as in `0x18C2D`.
 | Recipient | Messages with a body | Messages with an empty body |
 |---|---|---|
 | Category 0 | `0xF077`, `0xF0F6`, `0xF0E3`, `0xD0AD`, `0xF14B`, `0xF04D`, `0xF052`, `0xF070`, `0xF061`, `0xF09F`, `0xF0A1`, `0xF04F` | `0xF054`, `0xF075`, `0xF033`, `0xF04B`, `0xF050`, `0xF120` |
-| Category 1 | `0xF01A`, `0xF027`, `0xF126`, `0xF129`, `0xF017`, `0xF0A0`, `0xF13C`, `0xD0AD`, `0xF15E`, `0xF0F6`, `0xF0E6`, `0xF0FF`, `0xF0A6`, `0xF14B`, `0xF159`, `0xF015`, `0xF026`, `0xF14C`, `0xF176`, `0xF016`, `0xF13D`, `0xF121` | `0xF033`, `0xF04B`, `0xF050`, `0xF018`, `0xF120`, `0xF132` |
+| Category 1 | `0xF01A`, `0xF0D6`, `0xF027`, `0xF126`, `0xF129`, `0xF017`, `0xF0A0`, `0xF13C`, `0xD0AD`, `0xF15E`, `0xF0F6`, `0xF0E6`, `0xF0FF`, `0xF0A6`, `0xF14B`, `0xF159`, `0xF015`, `0xF026`, `0xF14C`, `0xF176`, `0xF016`, `0xF13D`, `0xF121` | `0xF033`, `0xF04B`, `0xF050`, `0xF018`, `0xF120`, `0xF132` |
 | Category 4 | `0xF095` | `0xF092` |
 | Category 16 | `0xF156` | |
 | Category 17 | `0xF0AB` | |
@@ -2718,9 +2723,20 @@ stay raw. Counts given as "*a* reviewed / *b* total" refer to a selected subset 
 recordings (26 `0x18C2D`, 14 `0x18C37`) and to all 100 observed client recordings.
 
 - **Replay / local-player singleton `0x5803`** (both formats):
-  - `0xD043` (**C**): field-masked container, mask bytes `FE 01`. Fields: 1 orientation quaternion (`4 × f32`), 2 vector (`3 × f32`), 3 scalar (`f32`), 4 vector (`3 × f32`), 5 unit vector (`3 × f32`), 6 flag (1 bit), 7 packed ECS entity ID (2, 3 or 4 bytes). The observed body is 66 bytes. Unknown fields stay raw. Additional semantics for the vectors and scalar are not established.
+  - **Availability:** `0xD043`, `0xD045`, and `0xD04A` appear **only in client recordings** (0 occurrences in observed server recordings). Exception: `0xD044` (`ReplayNoticeKind::StateWord`) can appear in server recordings with the `0xFFFFFFFF` (`-1`, no-camera) clear sentinel rather than an active camera mode.
+  - `0xD043` (**C**): field-masked container, mask bytes `FE 01`, emitted at ~24 Hz in client recordings for the recording player's camera. Separate data source from server-only per-vehicle `0xF0CC` view messages.
+    - Field 1 (`rotation`, `4 × f32` LE): world-space camera orientation unit quaternion `[x, y, z, w]` (`+Z` forward, `+Y` up, `+X` side; proper basis `dot(col0 × col1, col2) = +1`).
+    - Field 2 (`vector_2`, `3 × f32` LE): world-axis camera offset in metres relative to the reference entity (`cam_world_pos - ref_world_pos`, where the reference is the local hero unit or, when field 6 is set, field 7). When the hero is destroyed, removed, or spectator/killcam transitions occur, the reference may be unavailable or external.
+    - Field 3 (`scalar_3`, `f32` LE): projection scale `wk = 1 / tan(angle / 2)` (`angle_deg = 2 * atan(1 / wk)`). Whether this angle is horizontal, vertical, or aspect-normalized reference FOV across different display aspect ratios is unresolved.
+    - Field 4 (`vector_4`, `3 × f32` LE): camera arm offset in the reference vehicle's local body frame in metres (`[0, 0, 0]` in fixed optic/sight modes).
+    - Field 5 (`vector_5`, `3 × f32` LE): world-space unit aim/look direction (or `[1, 0, 0]` when inactive).
+    - Field 6 (`flag_6`, 1 bit) and field 7 (`entity`, packed ECS entity ID): external entity-attachment flag and tracked entity (observed on guided-projectile follow cameras).
+    - Unknown fields stay raw.
   - `0xD045` (**C**): field-masked container. Field 1 is local player slot (`i32` LE), and field 2 is local unit index (`i32` LE, carrying the 11-bit index or zero). Unknown fields stay raw.
-  - `0xD04A` (**C**): embedded stream of `u16` LE count followed by that many (`u16` LE index, `f32` LE value) records. The stream is byte-aligned and exactly `16 + 48 × count` bits. The client limits processing to 522 entries and ignores indices at or above 522. This is not a wire limit, and a reader should preserve all indices.
+  - `0xD04A` (**C**): embedded stream of `u16` LE count followed by that many (`u16` LE index, `f32` LE value) records, emitted at ~4 Hz in client recordings only, and only for the **recording player's** active aircraft when it has a cockpit object (never for other aircraft in the battle, ground vehicles, or cockpit-less vehicles such as micro-drones). The stream is byte-aligned and exactly `16 + 48 × count` bits. The client zeroes its bank before applying each packet, limits processing to 522 entries, and ignores indices at or above 522; a reader should preserve all indices.
+    - **Cockpit-dependent channels and zero-suppression (C):** available channels depend on the active aircraft's cockpit instrumentation (for example, glass-cockpit jets can omit analog airspeed, Mach, altitude, horizon, compass, fuel, G-load, and AoA gauges while still emitting controls, throttle, RPM, gear, airbrake, and canopy). The recorder scans only mounted gauges and omits any entry with `|value| <= 1e-5`. Consequently, an omitted channel in one snapshot — or one never observed in a recording — remains ambiguous between unmounted and within `|value| <= 1e-5` and **must not be interpreted as zero**.
+    - **Distinct from vehicle movement (C):** recorded cockpit instrument values must remain distinct from vehicle movement payloads (`aircraft` / `ground_sync`), which record world-frame velocity (not true airspeed) and world Y elevation (not confirmed MSL altitude).
+    - **Confirmed channels (`FloatChannel` / `mpi::float_bank::channel`, C):** indicated airspeed in m/s (`0..=11`, recorded cockpit instrument, distinct from world ground speed), rudder/elevator/aileron stick inputs `[-1, 1]` (`13..=38`), vertical speed in m/s (`39`), altimeter mod 10k / mod 1k / unwrapped / radio (`40..=46`, **cockpit-calibrated units**: metres on metric cockpits or feet on imperial cockpits, offset by an unrecorded map datum — do not equate with confirmed MSL altitude or world Y elevation), smoothed negated artificial-horizon roll and pitch in degrees (`52..=57`), slip indicator in degrees clamped `[-8, 8]` (`58..=60`), smoothed negated turn rate in rad/s (`61..=63`), compass heading in degrees `[0, 360)` (`64..=68`), recorder host wall-clock H/M/S (`69..=74`, not replay time), engine `0..6` RPM (`81..=86`), oil temp °C (`135..=140`), coolant (piston) or exhaust/jet-pipe (jet) temp °C (`141..=146`), total fuel mass kg (`195`, `196`), engine fuel flow kg/min (`204..=209`), airbrake (`223`, `224`), landing gear (`225..=227`), flaps (`231..=233`, `369..=371`), wing sweep (`237`, `238`, `365..=368`), elevator trim (`239`, `378`), engine throttle `[0, 1.1]` (`240..=245`, `> 1.0` = WEP/afterburner), weapon ammo counters (`330..=345`, `-1.0` unused), Mach (`453`, `457`), normal load factor cur/min/max g (`482..=484`), angle of attack in degrees (`485`), and canopy (`490..=505`). Unconfirmed channels remain unclassified raw `(index, value)` pairs.
   - Static-only possibilities on this recipient: `0xD03F` (one-bit flag), `0xD146` (four-pose matrix buffer), `0xD171` (unit reference, precise width not established here).
 - **Ground-unit sync `0x5802 / 0xF073` and `0xF074`** (**C** in both formats): `0xF073` uses
   the `0xF074` wire layout with an independent delta history. Client recordings contain
@@ -2766,7 +2782,7 @@ recordings (26 `0x18C2D`, 14 `0x18C37`) and to all 100 observed client recording
   `rem` bits of the final byte. For `v >= 9`: `2 × f32` `startVel`, `f32` `startAltitude`.
   For `v >= 10`: `f32` `distFromLastHit`. Verified on 540/540 reviewed messages (941/941 across
   the 100 client recordings) with 0 malformed bits.
-- **Reflection and replica differences (C):** `0x5802 / 0xD136` is not replay-observed in client recordings, and `0x5802 / 0xD039` is observed incrementally with `flag = 0`. Category 20 variables 2 (`score`, `f32`) and 3 (`ordersUsed`, `u8`) are replay-observed in build `2.61.0.64` and recognized in both formats. Category-1 and category-5 fields requiring unavailable subtype context stay raw.
+- **Reflection and replica differences (C):** `0x5802 / 0xD136` is not replay-observed in client recordings, and `0x5802 / 0xD039` is observed incrementally with `flag = 0`. Category 20 variables 2 (`score`, `f32`) and 3 (`ordersUsed`, `u8`) are replay-observed in build `2.61.0.64` and recognized in both formats. In `0x18C37` builds `2.63.0.32`–`2.63.0.54`, player reflectable category 14 variable `0x0033` (ID 51) appears as 32 zero bits; absent from build `2.63.0.9`, its semantic type and name remain unresolved and it is kept raw. Category-1 and category-5 fields requiring unavailable subtype context stay raw.
 - **Format `0x18C37` unicast and client-only messages** (**C**: build `2.63.0.9` static
   evidence and client recordings):
   - `0x5802 / 0xF17C` (`BulletStreamSync`): the inner stream is a `u8` count followed by that

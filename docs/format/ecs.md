@@ -126,6 +126,8 @@ Besides [`EventSpawnBullet`](#class-0x9503de54-eventspawnbullet), static evidenc
 | `0x6C6B5B0A` | rendinst-extra pool sync |
 | `0x773E4201` | rendinst destruction snapshot |
 | `0xC15AE071` | class new in `0x18C37`, below |
+| `0xE42A33A5` | `EventCantReloadingFromBox` (empty body, `0x18C37` only) |
+| `0x9888EB40` | `EventNetSendSupportUnitStatusHint` (`hint_id: i32`, `flags: u8`, `0x18C37` only) |
 
 The `0x773E4201` body requires a 64-bit base pool hash in `0x18C37`. Classes not
 verified for `0x18C37` remain raw.
@@ -168,6 +170,13 @@ bits). The reader consumes whole bytes. Inside the stream, without alignment:
 
 Field meanings are unknown. In `0x18C37` replays, 111 of 113 bodies have *N* = 1,
 `present` = 0, *M* = 1 (289 stream bits). Two have *N* = 0.
+
+#### Classes `0xE42A33A5` and `0x9888EB40` (`0x18C37` only)
+
+Evidence: C (wire and bits 0–1 of `flags`), R (observed values in 2.63.0.47–2.63.0.50 client replays).
+
+- **`0xE42A33A5` (`EventCantReloadingFromBox`, event `0x12a345bd`):** empty body (0 bits).
+- **`0x9888EB40` (`EventNetSendSupportUnitStatusHint`, event `0xccac6cde`):** 40-bit body: `hint_id` (`i32` LE, HUD notification table index) followed by `flags` (`u8`, where bit 0 gates the `"isOwner"` notification key and inverted bit 1 supplies its boolean value; higher bits remain raw).
 
 ### Class `0x5EF9D823`: shell explosion companion
 
@@ -1581,11 +1590,17 @@ and string element encodings and exact consumption. Other list types have static
 only.
 
 **Format `0x18C37` (C for observed types).** List counts and element encodings are
-unchanged. Only verified component-name/type pairs are decoded. Observed pairs include
-`BoolList` `0x7BA48BBD` (template `tank+player_unit`, 50 constructions) and `0x67AA31B4`
-(updates), `IntList` `0x5810EF17` and `0x893DE59E`, `Int16List` `0x34BD8C00`,
-`FloatList` `0x175F954E`, and `StringList` `0xF2245D7C`. These encodings have static
-support from 2.63.0.9 and replay corroboration from 2.63.0.15. The `ri_gpu_object`
+unchanged. Only verified component-name/type pairs are decoded. Verified pairs include
+`BoolList` (`0x7BA48BBD`, `0x67AA31B4`), `IntList` (`0x238E6E0F`, `0x28FCFD3D`,
+`0x34604420`, `0x5810EF17`, `0x67B0CD51`, `0x7B14FDA7`, `0x893DE59E`, `0xC0B241F0`,
+`0xE3372559`, `0xF4D901F9`), `Int16List` (`0x34BD8C00`, `0x47E08DCF`), `FloatList`
+(`0x04AECDB2`, `0x175F954E`, `0x311610CB`, `0x3B7C1134`, `0x53E04535`, `0xA1A43138`,
+`0xA641E6E6`), `UInt32List` (`0x66EB5F6B`, `0x955E4350`, `0xF8ED923C`), `IPoint2List`
+(`0x5380AE03`), `Point2List` (`0x110D473E`, 64 raw bits per element), `Point3List`
+(`0x9223C59B`, `0x9F4723EE`), `Point4List` (`0xA5D1E05E`, `0xFBAE9053`), `EidList`
+(`0x6979C124`), and `StringList` (`0xF2245D7C`). These encodings have static support
+from 2.63.0.9 and replay corroboration across 2.63.0.15–2.63.0.54 client and server
+replays (including join-in-progress construction blocks). The `ri_gpu_object`
 `ecs::Array` components are verified in `0x18C37` (see
 [`ecs::Array` and `ecs::Object`](#ecsarray-and-ecsobject)).
 

@@ -231,6 +231,7 @@ impl<'a> IndicatorValues<'a> {
 
 /// Fields of a notification on the replay singleton (`0x5803`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplayNoticeKind {
     /// `0xD079`: emitted by the asynchronous unit-change path.
     UnitChange {
@@ -284,20 +285,49 @@ impl<'a> ReplayNotice<'a> {
     }
 }
 
-/// Replay camera/view state snapshot (`0xD043`).
+/// Replay camera/view state snapshot (`0xD043`, recipient [`REPLAY_OBJECT`]).
 ///
-/// Field names reflect established wire encodings and avoid speculative
-/// semantics where native usage of the stored camera-controller fields is not
-/// fully mapped.
+/// Available **only in client recordings** (absent from server recordings),
+/// carrying the recording player's client camera at ~24 Hz. Distinct from
+/// server-only per-vehicle `0xF0CC` views, vehicle orientation, and weapon aim.
+///
+/// Confirmed semantics across `0x18C2D` and `0x18C37` client recordings:
+/// - `rotation` (field 1): world-space camera orientation unit quaternion
+///   `[x, y, z, w]` (`+Z` forward, `+Y` up, `+X` side; proper basis
+///   `dot(col0 × col1, col2) = +1`).
+/// - `vector_2` (field 2): world-axis camera offset in metres relative to the
+///   reference entity (`cam_world_pos - ref_world_pos`, where the reference is
+///   the local hero unit or, when `flag_6` is set, the tracked `entity`).
+/// - `scalar_3` (field 3): projection scale `wk = 1 / tan(angle / 2)`.
+/// - `vector_4` (field 4): camera arm offset in the reference vehicle's local
+///   body frame in metres (`[0, 0, 0]` in fixed optic/sight modes).
+/// - `vector_5` (field 5): world-space unit aim/look direction (or `[1, 0, 0]`
+///   when inactive).
+/// - `flag_6` (field 6) and `entity` (field 7): external entity-attachment flag
+///   and tracked [`EntityId`] (observed on guided-projectile follow cameras).
+///
+/// Existing wire-level field names are preserved for compatibility; use the
+/// typed accessors for confirmed physical interpretations.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReplayCameraState<'a> {
-    /// Field 1, 4 × f32 LE (16 B): orientation quaternion.
+    /// Field 1, 4 × f32 LE (16 B): world-space camera orientation unit
+    /// quaternion `[x, y, z, w]`.
     pub rotation: Option<[f32; 4]>,
+    /// Field 2, 3 × f32 LE (12 B): world-axis camera offset in metres from the
+    /// reference entity.
     pub vector_2: Option<[f32; 3]>,
+    /// Field 3, f32 LE (4 B): projection scale `wk = 1 / tan(angle / 2)`.
     pub scalar_3: Option<f32>,
+    /// Field 4, 3 × f32 LE (12 B): camera arm offset in the reference vehicle's
+    /// body frame in metres (`[0, 0, 0]` in fixed optic/sight modes).
     pub vector_4: Option<[f32; 3]>,
+    /// Field 5, 3 × f32 LE (12 B): world-space unit aim/look direction (or
+    /// `[1, 0, 0]` when inactive).
     pub vector_5: Option<[f32; 3]>,
+    /// Field 6, 1 bit: whether the camera is attached to external [`Self::entity`].
     pub flag_6: Option<bool>,
+    /// Field 7, packed [`EntityId`]: tracked external entity reference when
+    /// [`Self::flag_6`] is set.
     pub entity: Option<EntityId>,
     /// Unrecognized fields skipped by size, kept raw.
     pub other: Vec<(u8, BitBlock<'a>)>,
@@ -324,6 +354,150 @@ impl<'a> ReplayCameraState<'a> {
             }
         }
         Ok(m)
+    }
+
+    /// World-space camera forward unit vector (`R * [0, 0, 1]`), or `None` if
+    /// [`Self::rotation`] is absent, non-finite, or zero-length.
+    pub fn forward(&self) -> Option<[f32; 3]> {
+        rotate_unit_basis(self.rotation?, 2)
+    }
+
+    /// World-space camera up unit vector (`R * [0, 1, 0]`), or `None` if
+    /// [`Self::rotation`] is absent, non-finite, or zero-length.
+    pub fn up(&self) -> Option<[f32; 3]> {
+        rotate_unit_basis(self.rotation?, 1)
+    }
+
+    /// World-space camera side unit vector (`R * [1, 0, 0]`, proper basis with
+    /// `dot(right × up, forward) = +1`), or `None` if [`Self::rotation`] is
+    /// absent, non-finite, or zero-length.
+    pub fn right(&self) -> Option<[f32; 3]> {
+        rotate_unit_basis(self.rotation?, 0)
+    }
+
+    /// Camera angle in degrees derived from [`Self::scalar_3`] as
+    /// `2 * atan(1 / scalar_3)`, or `None` if `scalar_3` is absent, non-finite,
+    /// or `<= 0.0`.
+    ///
+    /// Whether this angle represents horizontal, vertical, or aspect-normalized
+    /// reference FOV across different display aspect ratios is unresolved.
+    pub fn fov_degrees(&self) -> Option<f32> {
+        let wk = self.scalar_3?;
+        (wk.is_finite() && wk > 0.0).then(|| (1.0 / wk).atan().to_degrees() * 2.0)
+    }
+
+    /// World-axis camera offset in metres relative to the reference entity
+    /// (`cam_world_pos - ref_world_pos`, [`Self::vector_2`]).
+    pub fn world_offset(&self) -> Option<[f32; 3]> {
+        self.vector_2
+    }
+
+    /// Camera arm offset in the reference vehicle's body frame in metres
+    /// ([`Self::vector_4`]; `[0, 0, 0]` in fixed optic/sight modes).
+    pub fn local_offset(&self) -> Option<[f32; 3]> {
+        self.vector_4
+    }
+
+    /// World-space unit aim/look direction ([`Self::vector_5`]).
+    pub fn aim_direction(&self) -> Option<[f32; 3]> {
+        self.vector_5
+    }
+
+    /// Tracked external [`EntityId`] when [`Self::flag_6`] is `true` and
+    /// [`Self::entity`] is non-zero.
+    pub fn attached_entity(&self) -> Option<EntityId> {
+        if self.flag_6 == Some(true) {
+            self.entity.filter(|id| id.0 != 0)
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns column `axis` (`0` = +X, `1` = +Y, `2` = +Z) of the rotation matrix
+/// for quaternion `[x, y, z, w]`, normalizing safely and rejecting non-finite
+/// or degenerate quaternions.
+fn rotate_unit_basis(q: [f32; 4], axis: usize) -> Option<[f32; 3]> {
+    if !q.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !norm_sq.is_finite() || norm_sq <= 1e-12 {
+        return None;
+    }
+    let inv = norm_sq.sqrt().recip();
+    let (x, y, z, w) = (q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv);
+    Some(match axis {
+        0 => [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y + z * w),
+            2.0 * (x * z - y * w),
+        ],
+        1 => [
+            2.0 * (x * y - z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + x * w),
+        ],
+        _ => [
+            2.0 * (x * z + y * w),
+            2.0 * (y * z - x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    })
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    #[test]
+    fn camera_helpers_basis_fov_and_attachment() {
+        let identity = ReplayCameraState {
+            rotation: Some([0.0, 0.0, 0.0, 1.0]),
+            vector_2: Some([10.0, 3.0, -15.0]),
+            scalar_3: Some(1.0),
+            vector_4: Some([-18.0, 3.0, 0.0]),
+            vector_5: Some([0.0, 0.0, 1.0]),
+            flag_6: Some(true),
+            entity: Some(EntityId(0x2A)),
+            other: Vec::new(),
+        };
+        assert_eq!(identity.right(), Some([1.0, 0.0, 0.0]));
+        assert_eq!(identity.up(), Some([0.0, 1.0, 0.0]));
+        assert_eq!(identity.forward(), Some([0.0, 0.0, 1.0]));
+        assert!((identity.fov_degrees().unwrap() - 90.0).abs() < 1e-4);
+        assert_eq!(identity.world_offset(), Some([10.0, 3.0, -15.0]));
+        assert_eq!(identity.local_offset(), Some([-18.0, 3.0, 0.0]));
+        assert_eq!(identity.aim_direction(), Some([0.0, 0.0, 1.0]));
+        assert_eq!(identity.attached_entity(), Some(EntityId(0x2A)));
+
+        let tank_cam = ReplayCameraState {
+            scalar_3: Some(1.191_753_6),
+            flag_6: Some(false),
+            entity: Some(EntityId(0x2A)),
+            ..Default::default()
+        };
+        assert!((tank_cam.fov_degrees().unwrap() - 80.0).abs() < 1e-3);
+        assert_eq!(tank_cam.attached_entity(), None);
+
+        let bad = ReplayCameraState {
+            rotation: Some([0.0, 0.0, 0.0, 0.0]),
+            scalar_3: Some(-1.0),
+            flag_6: Some(true),
+            entity: Some(EntityId(0)),
+            ..Default::default()
+        };
+        assert_eq!(bad.forward(), None);
+        assert_eq!(bad.fov_degrees(), None);
+        assert_eq!(bad.attached_entity(), None);
+
+        let nan_cam = ReplayCameraState {
+            rotation: Some([f32::NAN, 0.0, 0.0, 1.0]),
+            scalar_3: Some(f32::INFINITY),
+            ..Default::default()
+        };
+        assert_eq!(nan_cam.up(), None);
+        assert_eq!(nan_cam.fov_degrees(), None);
     }
 }
 
@@ -355,61 +529,7 @@ impl<'a> ReplayLocalPlayer<'a> {
     }
 }
 
-/// One `(index, value)` entry inside [`ReplayFloatBank`] (`0xD04A`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ReplayFloatEntry {
-    /// Slot index in the replay float bank.
-    pub index: u16,
-    /// Raw IEEE-754 f32 value.
-    pub value: f32,
-}
-
-/// Sparse snapshot of indexed float values on [`REPLAY_OBJECT`].
-///
-/// The inner stream holds a `u16` LE entry count followed by `count` pairs of
-/// `(u16 LE index, f32 LE value)`. Native apply clamps its read loop at `0x20A`
-/// (522) entries and ignores indices `>= 0x20A`. The parser validates the exact
-/// stream extent without imposing a fixed bank-size ceiling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReplayFloatBank<'a> {
-    entries: BitBlock<'a>,
-    count: u16,
-}
-
-impl<'a> ReplayFloatBank<'a> {
-    /// Checks the bit-stream framing and exact `(u16, f32)` entry extent
-    /// without allocating.
-    pub fn decode(body: &'a [u8]) -> Result<Self> {
-        let (stream, _) = read_aligned_stream(BitReader::new(body))?;
-        let mut r = stream.reader();
-        let count = r.u16_le().map_err(eof)?;
-        let expected = u64::from(count) * 48;
-        if r.remaining() != expected {
-            return Err(bad("replay float bank count disagrees with stream length"));
-        }
-        let entries = BitBlock::skip(&mut r, expected).map_err(eof)?;
-        Ok(Self { entries, count })
-    }
-
-    /// Number of entries in wire order.
-    pub fn len(&self) -> usize {
-        usize::from(self.count)
-    }
-
-    /// Whether the snapshot carries zero entries.
-    pub fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
-    /// Iterates `(index, value)` entries in wire order without allocating.
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = ReplayFloatEntry> + 'a {
-        let mut r = self.entries.reader();
-        (0..usize::from(self.count)).map(move |_| ReplayFloatEntry {
-            index: r.u16_le().expect("validated float bank range"),
-            value: r.f32_le().expect("validated float bank range"),
-        })
-    }
-}
+pub use super::float_bank::{ReplayFloatBank, ReplayFloatEntry};
 
 /// Team/army map point notification on [`GAME_OBJECT`](super::GAME_OBJECT) (`0xF0D8`).
 #[derive(Debug, Clone, Default, PartialEq)]

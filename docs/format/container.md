@@ -125,7 +125,7 @@ no observed type-7 packets despite the nonzero snapshot period.
 
 | Format | Compression | Game versions observed in headers | Validation and payload coverage |
 |---|---|---|---|
-| `0x18C37` | zstd | Server: 2.63.0.9, 2.63.0.11, 2.63.0.15; client: 2.63.0.11, 2.63.0.15, 2.63.0.21 | Static analysis and replay observations; partial payload coverage |
+| `0x18C37` | zstd | Server: 2.63.0.9, 2.63.0.11, 2.63.0.15; client: 2.63.0.11, 2.63.0.15, 2.63.0.21, 2.63.0.32, 2.63.0.47, 2.63.0.50, 2.63.0.54 | Static analysis and replay observations; partial payload coverage |
 | `0x18C2D` | zstd | Server: 2.61.0.42, 2.61.0.44, 2.61.0.71; client: 2.61.0.44, 2.61.0.58, 2.61.0.64, 2.61.0.67, 2.61.0.71 | Static analysis and replay observations; partial payload coverage |
 | `0x18C0B` | zlib | Not recorded | Historical replay observation; framing exercised by synthetic tests, payloads raw |
 
